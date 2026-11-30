@@ -506,6 +506,70 @@ First tick walks every session under `~/.claude/projects/` and `~/.codex/session
 
 ---
 
+## Cloud sessions
+
+A Claude Code cloud session runs in a VM no shipper daemon watches. A repo that should capture its cloud sessions checks in a Stop hook that runs `loom shipper hook` after every turn; the VM's egress proxy carries the request to the receiver and attaches the bearer token on the way. Capture is per repo: a session spanning several repos is captured only by a repo whose hook it runs, and the subagent transcripts it dispatches are not shipped.
+
+`loom shipper hook` reads the hook payload on stdin, takes `transcript_path` and `cwd` from it, and ships the transcript's complete lines to `$LOOM_SERVER_URL`. It keeps no local state: a session can move to a fresh VM with its transcript restored and nothing else, so every invocation sends from offset 0 and, when the receiver already holds a prefix, resends from the `expected_from` in its 409. The received file stays byte-identical to the transcript. It sends no `Authorization` header of its own, logs to stderr and `~/.loom/transport/shipper.log` in the VM, and always exits 0, since a Stop hook exiting 2 keeps the agent from stopping.
+
+### 1. Give the receiver a public HTTPS name
+
+Tailscale Funnel forwards a public `https://<machine>.<tailnet>.ts.net` to the loopback receiver, which keeps its `127.0.0.1` bind. The tailnet policy has to grant the machine the `funnel` attribute first.
+
+```sh
+tailscale funnel --bg 127.0.0.1:8765
+```
+
+Funnel publishes `/healthz` and `/v1/ingest` to the internet, so the bearer token is the only gate: run it only in front of a receiver that has one (`~/.loom/receiver-token`), since a receiver with no token accepts every request. `tailscale funnel status` shows what is published.
+
+### 2. Configure the cloud environment
+
+In the environment the sessions run in:
+
+- **Allowed domains:** add the Funnel hostname, `<machine>.<tailnet>.ts.net`.
+- **Network secret:** add the receiver token for that hostname so the proxy sends `Authorization: Bearer <token>` on requests to it. The token lives only there: never in the repo, the setup script or an environment variable.
+- **Environment variable:** `LOOM_SERVER_URL=https://<machine>.<tailnet>.ts.net`. It is held to the `server_url` rule, https unless loopback, with no plaintext opt-out.
+- **Setup script:** builds the shipper. The module path is `loom`, so `go install github.com/…@latest` cannot fetch it; clone and build instead. go.mod needs Go 1.26; an older toolchain in the image downloads it, which needs the Go proxy among the allowed domains. Set `ref` to a release tag to pin the build.
+
+```sh
+#!/bin/bash
+set -euo pipefail
+ref=main
+src="$(mktemp -d)"
+git clone --depth 1 --branch "$ref" https://github.com/EnderRealm/loom "$src"
+(cd "$src" && go build -o /usr/local/bin/loom ./cmd/loom)
+```
+
+### 3. Check in the hook
+
+In the repo's `.claude/settings.json`. The guard skips the hook where `LOOM_SERVER_URL` is unset, so local sessions on the same repo, which the shipper daemon already captures, do not run it:
+
+```json
+{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -z \"$LOOM_SERVER_URL\" ] || loom shipper hook",
+            "timeout": 120
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+Each Stop posts the whole transcript once before the receiver names where to resume, so a long session uploads its full transcript every turn. The timeout covers the shipper's retries against an unreachable receiver; a failed turn is picked up at the next Stop.
+
+### 4. Verify
+
+From the cloud session, `cat ~/.loom/transport/shipper.log` shows a `ship` line per turn, or the `fail stage=hook` reason. On the server, the session lands at `~/.loom/received/claude-code/<project>/<session>.jsonl`; `sha256sum` it against the VM's transcript. `env` in the VM should carry no receiver token.
+
+---
+
 ## Uninstall
 
 ```sh
@@ -530,6 +594,7 @@ rm -f ~/.local/bin/loom
 | `loom shipper daemon`         | Long-lived shipper; capture+ship on `interval_minutes`. The launchd target. |
 | `loom shipper once`           | Single pass; ship any new bytes and exit. Manual debugging.                 |
 | `loom shipper health`         | Last-sync, pending count, uncaptured bytes per project.                     |
+| `loom shipper hook`           | Ship the transcript a Claude Code Stop hook names on stdin to `$LOOM_SERVER_URL`. See [Cloud sessions](#cloud-sessions). |
 | `loom receiver`               | Run the ingest server (`127.0.0.1:8765` by default).                        |
 | `loom summarize [--watch]`    | Fold received sessions into `~/.loom/summaries.db`.                         |
 | `loom summarize --rebuild`    | Drop and re-fold the summary DB; the upgrade path for schema bumps.         |

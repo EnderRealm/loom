@@ -13,6 +13,16 @@ versioning follows [SemVer](https://semver.org/spec/v2.0.0.html).
   `--addr`, so the new default applies without a reinstall. A receiver with
   `receiver_addr` set keeps that address.
 
+### Added
+
+- `loom shipper hook` ships the transcript a Claude Code Stop hook names on
+  stdin to `$LOOM_SERVER_URL`, so a cloud session on a repo carrying the hook
+  reaches the receiver. Each invocation sends from offset 0 with no local
+  state and resumes at the receiver's `expected_from`, which survives the
+  session moving to a fresh VM. It sends no bearer token, since the VM's
+  egress proxy attaches one, and always exits 0. README "Cloud sessions"
+  covers the Funnel, the network secret, the setup script and the hook.
+
 ### Changed
 
 - The receiver listens on `127.0.0.1:8765` by default instead of `:8765` on
