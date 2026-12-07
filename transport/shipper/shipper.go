@@ -27,6 +27,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -755,6 +756,26 @@ func ReadSyncHealth() (SyncHealth, error) {
 	return h, errors.Join(stateErr, pendingErr)
 }
 
+// Uncaptured is what PrintHealth's uncaptured sessions line reports: source
+// sessions holding bytes not yet captured into staging, and those bytes. Both
+// are nil when the reading could not be taken.
+type Uncaptured struct {
+	Sessions *int
+	Bytes    *int64
+}
+
+// ReadUncaptured returns the uncaptured reading, or an error naming what could
+// not be read. Unlike PrintHealth it never reports a count it could not
+// measure: one unreadable adapter or session voids both figures.
+func ReadUncaptured() (Uncaptured, error) {
+	uncap, err := countUncapturedSessions()
+	if err != nil {
+		return Uncaptured{}, fmt.Errorf("count uncaptured sessions: %w", err)
+	}
+	n, b := sumSessions(uncap), sumBytes(uncap)
+	return Uncaptured{Sessions: &n, Bytes: &b}, nil
+}
+
 // ---------- health printer ----------
 
 // PrintHealth surfaces the same info carried in failure notifications: when
@@ -789,16 +810,13 @@ func PrintHealth(w io.Writer) error {
 	if captureErr == nil && shipErr == nil && captured > shipped {
 		fmt.Fprintf(w, "  unshipped registry:   %d captured bytes (%s)\n", captured-shipped, humanBytes(captured-shipped))
 	}
-	uncap := countUncapturedSessions()
+	// Best effort, as refreshPending: what could be read is shown.
+	uncap, _ := countUncapturedSessions()
 	if len(uncap) == 0 {
 		fmt.Fprintln(w, "  uncaptured sessions:  0")
 	} else {
-		total := 0
-		for _, c := range uncap {
-			total += c.sessions
-		}
 		fmt.Fprintf(w, "  uncaptured sessions:  %d (%s not yet captured)\n",
-			total, humanBytes(sumBytes(uncap)))
+			sumSessions(uncap), humanBytes(sumBytes(uncap)))
 		sort.Slice(uncap, func(i, j int) bool {
 			if uncap[i].agent != uncap[j].agent {
 				return uncap[i].agent < uncap[j].agent
@@ -835,48 +853,83 @@ type uncapturedBucket struct {
 	bytes    int64
 }
 
-func countUncapturedSessions() []uncapturedBucket {
-	byKey := map[string]*uncapturedBucket{}
-	for _, ad := range source.Adapters() {
-		agent := ad.Agent()
-		sessions, err := ad.List()
-		if err != nil {
-			log.Printf("fail stage=status agent=%s class=io err=%q", agent, err)
-		}
-		for _, s := range sessions {
-			var size, off int64
-			var err error
-			if snapshot, ok := ad.(source.SnapshotAdapter); ok {
-				var records []source.SnapshotRecord
-				records, err = snapshot.ReadSnapshot(s)
-				if err == nil {
-					size, err = staging.SnapshotPending(staging.Path(agent, s.Project, s.ParentID(), s.SessionID), records)
-				}
-			} else {
-				size, err = source.Size(s.Path)
-				off, _ = cursor.Read(cursor.KindSource, agent, s.Key())
-			}
-			if err != nil {
-				continue
-			}
-			if size <= off {
-				continue
-			}
-			k := agent + "\x00" + s.Project
-			b, ok := byKey[k]
-			if !ok {
-				b = &uncapturedBucket{agent: agent, project: s.Project}
-				byKey[k] = b
-			}
-			b.sessions++
-			b.bytes += size - off
-		}
+// countUncapturedSessions buckets the source bytes not yet captured by agent
+// and project. A non-nil error means the buckets are not a measurement: an
+// adapter that could not be listed may be missing sessions, a session whose
+// size, snapshot or staging could not be read is left out, and one whose
+// source cursor could not be read is counted from offset 0. Adapters are
+// independent and list separately, so they are read concurrently.
+func countUncapturedSessions() ([]uncapturedBucket, error) {
+	adapters := source.Adapters()
+	buckets := make([][]uncapturedBucket, len(adapters))
+	errs := make([]error, len(adapters))
+	var wg sync.WaitGroup
+	for i, ad := range adapters {
+		wg.Go(func() { buckets[i], errs[i] = countUncapturedAdapter(ad) })
 	}
-	out := make([]uncapturedBucket, 0, len(byKey))
-	for _, b := range byKey {
+	wg.Wait()
+	var out []uncapturedBucket
+	for _, b := range buckets {
+		out = append(out, b...)
+	}
+	return out, errors.Join(errs...)
+}
+
+// countUncapturedAdapter buckets one adapter's sessions by project.
+func countUncapturedAdapter(ad source.Adapter) ([]uncapturedBucket, error) {
+	byProject := map[string]*uncapturedBucket{}
+	agent := ad.Agent()
+	var errs []error
+	sessions, err := ad.List()
+	if err != nil {
+		log.Printf("fail stage=status agent=%s class=io err=%q", agent, err)
+		errs = append(errs, fmt.Errorf("list %s sessions: %w", agent, err))
+	}
+	for _, s := range sessions {
+		var size, off int64
+		var err error
+		if snapshot, ok := ad.(source.SnapshotAdapter); ok {
+			var records []source.SnapshotRecord
+			records, err = snapshot.ReadSnapshot(s)
+			if err == nil {
+				size, err = staging.SnapshotPending(staging.Path(agent, s.Project, s.ParentID(), s.SessionID), records)
+			}
+		} else {
+			size, err = source.Size(s.Path)
+			var cursorErr error
+			off, cursorErr = cursor.Read(cursor.KindSource, agent, s.Key())
+			if cursorErr != nil {
+				errs = append(errs, fmt.Errorf("%s: %w", notify.SessionKey(agent, s.Key()), cursorErr))
+			}
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", notify.SessionKey(agent, s.Key()), err))
+			continue
+		}
+		if size <= off {
+			continue
+		}
+		b, ok := byProject[s.Project]
+		if !ok {
+			b = &uncapturedBucket{agent: agent, project: s.Project}
+			byProject[s.Project] = b
+		}
+		b.sessions++
+		b.bytes += size - off
+	}
+	out := make([]uncapturedBucket, 0, len(byProject))
+	for _, b := range byProject {
 		out = append(out, *b)
 	}
-	return out
+	return out, errors.Join(errs...)
+}
+
+func sumSessions(bs []uncapturedBucket) int {
+	n := 0
+	for _, b := range bs {
+		n += b.sessions
+	}
+	return n
 }
 
 func sumBytes(bs []uncapturedBucket) int64 {

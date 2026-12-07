@@ -628,6 +628,7 @@ One object on stdout, for a program that must not parse the plain report. Times 
 | `sync` | Null when the shipper is not installed, in either launchd domain. |
 | `sync.last_success` | Last tick that reached the receiver; null when none has. |
 | `sync.unshipped_sessions` | Staged sessions not fully shipped. |
+| `sync.uncaptured_sessions`, `sync.uncaptured_bytes` | Source sessions holding bytes not yet captured into staging, and those bytes: the figures on `loom shipper health`'s `uncaptured sessions:` line. Null when any agent's sessions could not be listed or any session read. |
 | `sync.failure_active` | Whether the last notification sent was a failure. It is set by sending one, so with `notify_on_failure` off it does not change. |
 | `sync.error` | What could not be read; the values it covers are null. |
 

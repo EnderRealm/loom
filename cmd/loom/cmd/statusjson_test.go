@@ -106,6 +106,29 @@ func stage(t *testing.T, session string, shipped int64) {
 
 func notifyState() string { return filepath.Join(config.TransportDir(), "notify.state") }
 
+// sourceSession writes a Claude Code transcript of size bytes under the
+// isolated HOME, of which captured are already copied into staging.
+func sourceSession(t *testing.T, h statusHost, session string, size, captured int64) {
+	t.Helper()
+	line := `{"type":"user","cwd":"/Users/x/code/project","sessionId":"` + session + `"}` + "\n"
+	body := line + strings.Repeat("x", int(size)-len(line))
+	put(t, filepath.Join(h.home, ".claude", "projects", "-Users-x-code-project", session+".jsonl"), body)
+	if err := cursor.Write(cursor.KindSource, "claude-code", session, captured); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// sourceCursor is the source cursor sourceSession writes.
+func sourceCursor(session string) string {
+	return filepath.Join(config.TransportDir(), "cursors", string(cursor.KindSource), "claude-code", session+".cursor")
+}
+
+const (
+	sessionA = "11111111-1111-4111-8111-111111111111"
+	sessionB = "22222222-2222-4222-8222-222222222222"
+	sessionC = "33333333-3333-4333-8333-333333333333"
+)
+
 // executeStatusJSON drives `loom status --json` through the root command and
 // returns its stdout and error.
 func executeStatusJSON(t *testing.T) (string, error) {
@@ -187,6 +210,9 @@ func TestStatusJSON(t *testing.T) {
 		put(t, notifyState(), syncedState)
 		stage(t, "shipped", 3)
 		stage(t, "unshipped", 0)
+		sourceSession(t, h, sessionA, 300, 0)
+		sourceSession(t, h, sessionB, 200, 150)
+		sourceSession(t, h, sessionC, 100, 100)
 
 		raw, _ := runStatusJSON(t)
 		sameJSON(t, raw, `{
@@ -210,8 +236,19 @@ func TestStatusJSON(t *testing.T) {
 					"last_activity": null, "error": null}
 			},
 			"sync": {"last_success": "2026-11-24T10:00:00Z", "unshipped_sessions": 1,
+				"uncaptured_sessions": 2, "uncaptured_bytes": 350,
 				"failure_active": true, "error": null}
 		}`)
+
+		// The same figures as the plain report's line, under 1 KB so it prints
+		// them exact.
+		var health strings.Builder
+		if err := shipper.PrintHealth(&health); err != nil {
+			t.Fatal(err)
+		}
+		if want := "uncaptured sessions:  2 (350 B not yet captured)\n"; !strings.Contains(health.String(), want) {
+			t.Errorf("health is missing %q:\n%s", want, health.String())
+		}
 	})
 
 	// A remote missing its one component, beside components its role does not
@@ -271,7 +308,8 @@ func TestStatusJSON(t *testing.T) {
 		}
 		s := report.Sync
 		if s == nil || s.LastSuccess != nil || s.Error != nil ||
-			s.UnshippedSessions == nil || *s.UnshippedSessions != 0 || s.FailureActive == nil || *s.FailureActive {
+			s.UnshippedSessions == nil || *s.UnshippedSessions != 0 || s.FailureActive == nil || *s.FailureActive ||
+			s.UncapturedSessions == nil || *s.UncapturedSessions != 0 || s.UncapturedBytes == nil || *s.UncapturedBytes != 0 {
 			t.Errorf("sync is not a first run's:\n%s", raw)
 		}
 	})
@@ -293,6 +331,7 @@ func TestStatusJSONUnreadable(t *testing.T) {
 		putLog(t, filepath.Join(config.Home(), "receiver.log"))
 		put(t, notifyState(), syncedState)
 		stage(t, "unshipped", 0)
+		sourceSession(t, h, sessionA, 300, 0)
 		return h
 	}
 	replace := func(t *testing.T, path string, with func(string) error) {
@@ -338,6 +377,18 @@ func TestStatusJSONUnreadable(t *testing.T) {
 		}
 		if s.LastSuccess == nil || s.FailureActive == nil || !*s.FailureActive {
 			t.Errorf("sync = %+v, want the notify state that could be read", s)
+		}
+	}
+	// noUncaptured requires the uncaptured figures to be withheld, not zero,
+	// beside the backlog that could still be counted.
+	noUncaptured := func(t *testing.T, report statusJSON) {
+		t.Helper()
+		s := report.Sync
+		if s.UncapturedSessions != nil || s.UncapturedBytes != nil {
+			t.Errorf("uncaptured = %v sessions, %v bytes, want both null", s.UncapturedSessions, s.UncapturedBytes)
+		}
+		if s.UnshippedSessions == nil || *s.UnshippedSessions != 1 {
+			t.Errorf("unshipped = %v, want the 1 that could be read", s.UnshippedSessions)
 		}
 	}
 	shipCursor := func() string {
@@ -538,6 +589,20 @@ func TestStatusJSONUnreadable(t *testing.T) {
 			},
 			failed: []string{"sync"},
 			check:  noCount,
+		},
+		{
+			name: "source sessions unlistable",
+			damage: func(t *testing.T, h statusHost) {
+				replace(t, filepath.Join(h.home, ".claude", "projects"), asFile)
+			},
+			failed: []string{"sync"},
+			check:  noUncaptured,
+		},
+		{
+			name:   "source cursor malformed",
+			damage: func(t *testing.T, h statusHost) { put(t, sourceCursor(sessionA), "3x") },
+			failed: []string{"sync"},
+			check:  noUncaptured,
 		},
 		{
 			name:   "role unreadable",

@@ -42,10 +42,12 @@ type componentJSON struct {
 }
 
 type syncJSON struct {
-	LastSuccess       *time.Time `json:"last_success"`
-	UnshippedSessions *int       `json:"unshipped_sessions"`
-	FailureActive     *bool      `json:"failure_active"`
-	Error             *string    `json:"error"`
+	LastSuccess        *time.Time `json:"last_success"`
+	UnshippedSessions  *int       `json:"unshipped_sessions"`
+	UncapturedSessions *int       `json:"uncaptured_sessions"`
+	UncapturedBytes    *int64     `json:"uncaptured_bytes"`
+	FailureActive      *bool      `json:"failure_active"`
+	Error              *string    `json:"error"`
 }
 
 // printStatusJSON reports a reading it could not take in the object and
@@ -133,13 +135,26 @@ func readComponent(r agentReport) componentJSON {
 	return c
 }
 
+// readSync takes the uncaptured reading beside the sync health rather than
+// after it: each walks a tree of its own, and together they must fit the
+// status page's command limit.
 func readSync() *syncJSON {
+	var u shipper.Uncaptured
+	var uErr error
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		u, uErr = shipper.ReadUncaptured()
+	}()
 	h, err := shipper.ReadSyncHealth()
+	<-done
 	return &syncJSON{
-		LastSuccess:       h.LastSuccess,
-		UnshippedSessions: h.UnshippedSessions,
-		FailureActive:     h.FailureActive,
-		Error:             errText(err),
+		LastSuccess:        h.LastSuccess,
+		UnshippedSessions:  h.UnshippedSessions,
+		UncapturedSessions: u.Sessions,
+		UncapturedBytes:    u.Bytes,
+		FailureActive:      h.FailureActive,
+		Error:              errText(errors.Join(err, uErr)),
 	}
 }
 

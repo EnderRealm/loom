@@ -22,6 +22,12 @@ versioning follows [SemVer](https://semver.org/spec/v2.0.0.html).
   session moving to a fresh VM. It sends no bearer token, since the VM's
   egress proxy attaches one, and always exits 0. README "Cloud sessions"
   covers the Funnel, the network secret, the setup script and the hook.
+- `loom status --json` carries `sync.uncaptured_sessions` and
+  `sync.uncaptured_bytes`, the figures on `loom shipper health`'s
+  `uncaptured sessions:` line, null with `sync.error` set when any source
+  could not be read. The uncaptured count now reads each agent concurrently
+  and runs beside the sync health, so the object still prints in under two
+  seconds on a machine with ~3,000 sessions.
 
 ### Changed
 
