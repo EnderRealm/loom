@@ -21,6 +21,7 @@ import (
 
 	"loom/internal/config"
 	"loom/internal/extract"
+	"loom/internal/parse/agyparse"
 	"loom/internal/parse/claudeparse"
 	"loom/internal/parse/codexparse"
 	"loom/internal/parse/cursorparse"
@@ -197,6 +198,8 @@ func sweep(ctx context.Context, st *summaries.Store, receivedDir string,
 		filepath.Join(receivedDir, "codex-cli"), force, verbose, &r)
 	walkAgent(ctx, st, summary.AgentCursor,
 		filepath.Join(receivedDir, "cursor-cli"), force, verbose, &r)
+	walkAgent(ctx, st, summary.AgentAntigravity,
+		filepath.Join(receivedDir, string(summary.AgentAntigravity)), force, verbose, &r)
 	walkExecutions(ctx, st, filepath.Join(receivedDir, summaries.ExecutionsAgent), force, &r)
 	walkHostSamples(ctx, st, filepath.Join(receivedDir, summaries.HostMetricsAgent), force, &r)
 	r.duration = time.Since(start)
@@ -423,6 +426,8 @@ func summarizeOne(ctx context.Context, st *summaries.Store, agent summary.Agent,
 		sum, err = codexparse.Parse(f)
 	case summary.AgentCursor:
 		sum, err = cursorparse.Parse(f)
+	case summary.AgentAntigravity:
+		sum, err = agyparse.Parse(f)
 	}
 	if err != nil {
 		return err

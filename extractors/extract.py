@@ -1255,7 +1255,7 @@ def summary_provenance(path: Path) -> tuple[str | None, list[str]]:
             except json.JSONDecodeError:
                 print(f"[extract] warning: ignoring malformed summary {key}", file=sys.stderr)
     runtime = fields.get("source_runtime")
-    if runtime not in ("claude-code", "cursor-cli"):
+    if runtime not in ("claude-code", "cursor-cli", "antigravity-cli"):
         runtime = None
     tickets = fields.get("source_tickets", [])
     if not isinstance(tickets, list):

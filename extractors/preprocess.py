@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pre-process a Claude Code or Cursor session JSONL into a filtered conversation thread
+"""Pre-process a Claude Code, Cursor or agy session JSONL into a filtered conversation thread
 suitable for truth extraction.
 
 Reads a raw session transcript (*.jsonl) and emits a text thread that preserves

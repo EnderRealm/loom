@@ -205,7 +205,7 @@ func planBackfill(st *state, sessions []summaries.SessionSource, opts Options, s
 		}
 		if !supportedAgent(s.Agent) {
 			excluded[reasonAgent]++
-			logSkip(s, fmt.Sprintf("unsupported agent %q (supported: claude-code, cursor-cli)", s.Agent))
+			logSkip(s, fmt.Sprintf("unsupported agent %q (supported: claude-code, cursor-cli, antigravity-cli)", s.Agent))
 			continue
 		}
 		if belowMinTurns(s, opts.MinTurns) {

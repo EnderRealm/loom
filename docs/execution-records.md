@@ -29,7 +29,7 @@ again when it ends.
 | --- | --- |
 | `run_id` | Producer-generated, unique per invocation — a UUID. Two invocations in one session get two ids. Required. |
 | `ticket` | Qualified ticket id, `project/slug`. |
-| `runtime` | `claude-code`, `codex-cli`, `cursor-cli` or `weft`. |
+| `runtime` | `claude-code`, `codex-cli`, `cursor-cli`, `antigravity-cli` or `weft`. |
 | `agent`, `session_id` | The originating transcript, identified the way loom ships it: the agent name and the session id in the file name. Optional for `weft`, which has no transcript of its own. |
 | `producer` | Who wrote the record and at what version, e.g. `warp/work@1.4.0`. |
 | `started_at`, `ended_at` | RFC 3339. `ended_at` is absent while the run is in progress. |

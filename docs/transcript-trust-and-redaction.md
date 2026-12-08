@@ -109,8 +109,8 @@ own run. The stance below already covers this for what a
 reader does with the text; what it adds here is that loom's numbers and project
 grouping for a hosted run carry no more authority than the transcript does.
 
-**Leg (a) — the Go summarizer.** `internal/parse/claudeparse` and
-`internal/parse/codexparse` and `internal/parse/cursorparse` fold `~/.loom/received/` into `~/.loom/summaries.db`
+**Leg (a) — the Go summarizer.** `internal/parse/claudeparse`,
+`internal/parse/codexparse`, `internal/parse/cursorparse` and `internal/parse/agyparse` fold `~/.loom/received/` into `~/.loom/summaries.db`
 on the receiver host, whose turns hold verbatim user and assistant text and
 whose tool calls hold an 800-char result summary. Nothing on this path is
 redacted. It does not need to be: the DB's readers are all local to that host
@@ -122,7 +122,8 @@ handed to a model.
 
 **Leg (b) — the extractor.** `extract.py` reads either a raw jsonl or a markdown
 summary, runs `preprocess()` over the raw case (Cursor journals first pass
-through the local Go parser bridge, which returns full unredacted records), optionally passes the result
+through the local Go parser bridge, which returns full unredacted records, and agy
+transcripts are recast in `transcript.py`, equally unredacted), optionally passes the result
 through the summarizer LLM, and feeds it to the truth or decision extractor
 prompt. The candidates land in `_candidates/` in the knowledge store — its own
 git repo — where the TUI's review screen promotes or rejects them. A promoted

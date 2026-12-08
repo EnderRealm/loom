@@ -327,7 +327,8 @@ func belowMinTurns(s summaries.SessionSource, minTurns int) bool {
 }
 
 func supportedAgent(agent string) bool {
-	return agent == string(summary.AgentClaude) || agent == string(summary.AgentCursor)
+	return agent == string(summary.AgentClaude) || agent == string(summary.AgentCursor) ||
+		agent == string(summary.AgentAntigravity)
 }
 
 func sweep(ctx context.Context, opts Options) sweepResult {
@@ -381,7 +382,7 @@ func sweep(ctx context.Context, opts Options) sweepResult {
 		}
 		if !supportedAgent(s.Agent) {
 			r.skipped++
-			markSkip(st, s, fmt.Sprintf("unsupported agent %q (supported: claude-code, cursor-cli)", s.Agent))
+			markSkip(st, s, fmt.Sprintf("unsupported agent %q (supported: claude-code, cursor-cli, antigravity-cli)", s.Agent))
 			continue
 		}
 		if belowMinTurns(s, opts.MinTurns) {

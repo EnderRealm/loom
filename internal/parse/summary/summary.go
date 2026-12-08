@@ -14,9 +14,10 @@ import (
 type Agent string
 
 const (
-	AgentClaude Agent = "claude-code"
-	AgentCodex  Agent = "codex-cli"
-	AgentCursor Agent = "cursor-cli"
+	AgentClaude      Agent = "claude-code"
+	AgentCodex       Agent = "codex-cli"
+	AgentCursor      Agent = "cursor-cli"
+	AgentAntigravity Agent = "antigravity-cli"
 )
 
 // SessionSummary is the normalized view of one session transcript.

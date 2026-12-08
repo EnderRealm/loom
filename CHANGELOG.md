@@ -15,6 +15,14 @@ versioning follows [SemVer](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Antigravity CLI (agy) sessions are captured, shipped, summarized and
+  extracted under the agent `antigravity-cli`. The shipper reads the sessions
+  dir from the `antigravity-cli` entry in warp's `~/.warp/harnesses.json` and,
+  with no entry, logs a skip and reads no default path; each conversation's
+  cwd comes from agy's `conversation_summaries.db`. `internal/parse/agyparse`
+  folds `transcript_full.jsonl` with its model, turns, tool calls and input,
+  cache-read and output tokens. Execution records accept the
+  `antigravity-cli` runtime. See `docs/antigravity-session-records.md`.
 - `loom shipper hook` ships the transcript a Claude Code Stop hook names on
   stdin to `$LOOM_SERVER_URL`, so a cloud session on a repo carrying the hook
   reaches the receiver. Each invocation sends from offset 0 with no local

@@ -193,7 +193,7 @@ func Retrospect(opts RetrospectOptions) error {
 		}
 		if !supportedAgent(s.Agent) {
 			skipped++
-			logSkip(s, fmt.Sprintf("unsupported agent %q (supported: claude-code, cursor-cli)", s.Agent))
+			logSkip(s, fmt.Sprintf("unsupported agent %q (supported: claude-code, cursor-cli, antigravity-cli)", s.Agent))
 			continue
 		}
 		if _, err := os.Stat(s.SourcePath); err != nil {
