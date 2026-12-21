@@ -6,8 +6,11 @@ package source
 
 import (
 	"bytes"
+	"errors"
+	"fmt"
 	"io"
 	"os"
+	"strings"
 )
 
 // Session is one agent session file on disk, as produced by an Adapter.
@@ -161,4 +164,29 @@ func Size(path string) (int64, error) {
 		return 0, err
 	}
 	return info.Size(), nil
+}
+
+// StatVersion fingerprints files by stat alone, following symlinks, so a
+// reader can tell a changed file from an unchanged one without opening it:
+// opening a Cursor WAL store, even read-only, writes its -shm, which is why
+// -shm is never part of that store's version. A zero-length file counts as absent since it holds nothing to read; that
+// keeps the empty -wal a read-only open creates, once the writer has
+// checkpointed and removed it, from moving the version. Empty when a stat
+// fails, meaning unknown.
+func StatVersion(paths ...string) string {
+	var b strings.Builder
+	for _, p := range paths {
+		info, err := os.Stat(p)
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			b.WriteString("-|")
+		case err != nil:
+			return ""
+		case info.Size() == 0:
+			b.WriteString("-|")
+		default:
+			fmt.Fprintf(&b, "%d:%d|", info.Size(), info.ModTime().UnixNano())
+		}
+	}
+	return b.String()
 }

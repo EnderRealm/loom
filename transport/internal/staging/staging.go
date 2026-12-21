@@ -144,7 +144,9 @@ func Size(agent, project, parentSessionID, sessionID string) (int64, error) {
 
 // List returns every staged transcript for the given agent — top-level
 // sessions and the subagents staged beneath them. Used by the ship pass so
-// it can drain staging even when the source file is gone.
+// it can drain staging even when the source file is gone. It reads names
+// only: Identity and the Subagent metadata are empty until ReadSidecars, so
+// a pass over transcripts with nothing to ship opens no sidecar.
 func List(agent string) ([]Entry, error) {
 	agentDir := filepath.Join(Dir(), agent)
 	projects, err := os.ReadDir(agentDir)
@@ -181,13 +183,11 @@ func List(agent string) ([]Entry, error) {
 				continue
 			}
 			sessionID := f.Name()[:len(f.Name())-len(".jsonl")]
-			id, _ := ReadIdentity(agent, p.Name(), "", sessionID)
 			out = append(out, Entry{
 				Agent:     agent,
 				Project:   p.Name(),
 				SessionID: sessionID,
 				Path:      Path(agent, p.Name(), "", sessionID),
-				Identity:  id,
 			})
 		}
 	}
@@ -211,19 +211,28 @@ func listSubagents(agent, project, parentSessionID string) ([]Entry, error) {
 			continue
 		}
 		sessionID := f.Name()[:len(f.Name())-len(".jsonl")]
-		id, _ := ReadIdentity(agent, project, parentSessionID, sessionID)
-		sub, _ := ReadSubagent(agent, project, parentSessionID, sessionID)
-		sub.ParentSessionID = parentSessionID
 		out = append(out, Entry{
 			Agent:     agent,
 			Project:   project,
 			SessionID: sessionID,
 			Path:      Path(agent, project, parentSessionID, sessionID),
-			Identity:  id,
-			Subagent:  &sub,
+			Subagent:  &Subagent{ParentSessionID: parentSessionID},
 		})
 	}
 	return out, nil
+}
+
+// ReadSidecars returns e with its identity and, for a subagent, its dispatch
+// metadata read from the sidecars beside it. A sidecar that is missing or
+// cannot be read leaves its fields empty; the transcript still ships.
+func ReadSidecars(e Entry) Entry {
+	e.Identity, _ = ReadIdentity(e.Agent, e.Project, e.ParentID(), e.SessionID)
+	if e.Subagent != nil {
+		sub, _ := ReadSubagent(e.Agent, e.Project, e.ParentID(), e.SessionID)
+		sub.ParentSessionID = e.Subagent.ParentSessionID
+		e.Subagent = &sub
+	}
+	return e
 }
 
 // WriteIdentity persists or updates the per-session meta sidecar. Safe
@@ -273,10 +282,11 @@ func ReadIdentity(agent, project, parentSessionID, sessionID string) (Identity, 
 
 // WriteSubagent persists the dispatch-metadata sidecar for one staged
 // subagent transcript, atomically via temp+rename. The capture pass calls
-// this every tick for every staged subagent, so a write that would produce
-// the bytes already on disk is skipped — otherwise the common case is a
-// temp+rename per subagent per tick (~2000 on the measured corpus) that
-// changes nothing. An unreadable sidecar compares unequal and is rewritten.
+// this for every subagent whose source may have changed, and for all of them
+// on a full pass, so a write that would produce the bytes already on disk is
+// skipped — otherwise a full pass is a temp+rename per subagent (~2000 on the
+// measured corpus) that changes nothing. An unreadable sidecar compares
+// unequal and is rewritten.
 func WriteSubagent(agent, project, parentSessionID, sessionID string, sub Subagent) error {
 	if cur, err := ReadSubagent(agent, project, parentSessionID, sessionID); err == nil && cur == sub {
 		return nil

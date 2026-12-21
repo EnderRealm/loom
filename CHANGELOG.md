@@ -48,6 +48,22 @@ versioning follows [SemVer](https://semver.org/spec/v2.0.0.html).
   that read the operator's tk store and project checkouts are skipped there.
   See `docs/releasing.md`.
 
+### Fixed
+
+- The shipper and summarizer no longer reread every unchanged session on
+  every tick. The shipper remembers, under each file's size and mtime, the
+  transcript heads it parsed, the sessions it captured and the staged
+  transcripts it shipped, reads sidecars only for a transcript with something
+  to ship, and counts pending sessions in the ship walk instead of a second
+  one; the summarizer checks size and mtime before opening anything and
+  remembers rows the database reported current. Every 10 minutes and on every
+  start both drop that memory and read everything, so a change made behind
+  them is seen within that window. On a 15,000-session benchmark history an
+  idle capture pass fell from 2,061 to 127 CPU-ms and 58,200 files opened to
+  none, a ship tick from 2,897 to 116 CPU-ms and 88,204 files to 4, and a
+  9,000-session summarizer sweep from 731 to 138 CPU-ms and 13,300 files to
+  none. `loom status` still measures from disk. See `docs/idle-cost.md`.
+
 ## [1.15.0] — 2026-11-25 — Machine-readable status
 
 ### Upgrade

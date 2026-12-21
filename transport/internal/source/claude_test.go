@@ -87,7 +87,7 @@ func TestReadClaudeCwdSparseFirstLine(t *testing.T) {
 			if err := os.WriteFile(p, []byte(c.body), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			got, err := readClaudeCwd(p)
+			got, _, err := readClaudeCwd(p)
 			if err != nil {
 				t.Fatalf("readClaudeCwd: %v", err)
 			}
@@ -231,11 +231,13 @@ func TestListClaudeSessionsWithoutSubagentsDir(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListClaudeSessions: %v", err)
 	}
+	path := filepath.Join(home, ".claude", "projects", project, sid+".jsonl")
 	want := []Session{{
 		Project:   project,
 		SessionID: sid,
-		Path:      filepath.Join(home, ".claude", "projects", project, sid+".jsonl"),
+		Path:      path,
 		Cwd:       "/Users/steve/code/loom",
+		Version:   StatVersion(path),
 	}}
 	if len(sessions) != 1 || sessions[0] != want[0] {
 		t.Fatalf("got %+v, want %+v", sessions, want)
@@ -426,7 +428,7 @@ func TestListClaudeSessionsEnumeratesSpool(t *testing.T) {
 	if got == nil {
 		t.Fatal("spooled session missing")
 	}
-	want := Session{Project: spoolProject, SessionID: spoolSession, Path: top, Cwd: spoolCwd}
+	want := Session{Project: spoolProject, SessionID: spoolSession, Path: top, Cwd: spoolCwd, Version: StatVersion(top)}
 	if *got != want {
 		t.Errorf("spooled session = %+v, want %+v", *got, want)
 	}

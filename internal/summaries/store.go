@@ -35,16 +35,18 @@ var ErrSchemaTooNew = errors.New("summary db schema is newer than this binary")
 // Store is a thin wrapper over a SQLite database.
 type Store struct {
 	db *sql.DB
-	// folds is what this handle has folded, by source path. It lives on the
-	// Store because a fold is only known to have happened to this database: a
-	// rebuild's fresh Store has to start without it.
+	// folds is what this handle has folded, or found current, by source path.
+	// It lives on the Store because a fold is only known to have happened to
+	// this database: a rebuild's fresh Store has to start without it.
 	folds sync.Map
 }
 
-// foldStamp is a source file's size and effective mtime at its last fold.
+// foldStamp is a source file's size and effective mtime at its last fold, or
+// when its row was last found current; folded tells the two apart.
 type foldStamp struct {
-	size  int64
-	mtime time.Time
+	size   int64
+	mtime  time.Time
+	folded bool
 }
 
 // Open opens (and migrates) the SQLite database at path. The file is created
@@ -206,13 +208,32 @@ func (s *Store) SessionAlreadyCurrent(agent, sessionID string, size int64,
 // RecordFold notes that the source file at path folded successfully at this
 // size and mtime.
 func (s *Store) RecordFold(path string, size int64, mtime time.Time) {
+	s.folds.Store(path, foldStamp{size: size, mtime: mtime, folded: true})
+}
+
+// RecordCurrent notes that the file at path needs no fold at this size and
+// mtime, so later sweeps skip it without asking the database again.
+func (s *Store) RecordCurrent(path string, size int64, mtime time.Time) {
 	s.folds.Store(path, foldStamp{size: size, mtime: mtime})
 }
 
-// FoldedUnchanged reports whether this Store already folded the file at path
-// at this size and mtime. SessionAlreadyCurrent can't answer that for two
-// files that resolve to one row: each fold overwrites the size and mtime the
-// other is compared against, so without this neither ever reads as current.
+// ForgetCurrent drops what RecordCurrent noted, so the next sweep asks the
+// database about those files again and sees a row changed behind this handle.
+// Folds are kept: two files resolving to one row are told apart by them alone.
+func (s *Store) ForgetCurrent() {
+	s.folds.Range(func(path, v any) bool {
+		if !v.(foldStamp).folded {
+			s.folds.Delete(path)
+		}
+		return true
+	})
+}
+
+// FoldedUnchanged reports whether this Store already folded the file at path,
+// or found it current, at this size and mtime. SessionAlreadyCurrent can't
+// answer that for two files that resolve to one row: each fold overwrites the
+// size and mtime the other is compared against, so without this neither ever
+// reads as current.
 func (s *Store) FoldedUnchanged(path string, size int64, mtime time.Time) bool {
 	v, ok := s.folds.Load(path)
 	if !ok {

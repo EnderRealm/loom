@@ -51,10 +51,13 @@ func claudeProjectsDir() (string, error) {
 // 200 lines is a generous head sample — a session that hasn't logged a
 // header-bearing record in its first 200 lines is broken regardless,
 // and 200 small JSON parses cost <1ms.
-func readClaudeCwd(path string) (string, error) {
+//
+// opened is false when the file could not be opened, which is reported as
+// no cwd rather than an error so the capture pass meets the failure itself.
+func readClaudeCwd(path string) (cwd string, opened bool, err error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return "", nil
+		return "", false, nil
 	}
 	defer f.Close()
 
@@ -63,10 +66,10 @@ func readClaudeCwd(path string) (string, error) {
 		line, err := r.ReadBytes('\n')
 		if errors.Is(err, io.EOF) || (len(line) > 0 && line[len(line)-1] != '\n') {
 			// Reached EOF without a complete trailing line.
-			return "", nil
+			return "", true, nil
 		}
 		if err != nil {
-			return "", err
+			return "", true, err
 		}
 		var probe struct {
 			Cwd string `json:"cwd"`
@@ -77,10 +80,10 @@ func readClaudeCwd(path string) (string, error) {
 			continue
 		}
 		if probe.Cwd != "" {
-			return probe.Cwd, nil
+			return probe.Cwd, true, nil
 		}
 	}
-	return "", nil
+	return "", true, nil
 }
 
 // ListClaudeSessions enumerates every .jsonl session file under ~/.claude/projects/*/,
@@ -164,7 +167,7 @@ func listClaudeRoot(base string, spool bool) ([]Session, error) {
 				continue
 			}
 			path := filepath.Join(base, project, f.Name())
-			cwd, err := readClaudeCwd(path)
+			h, err := claudeHead(path, "")
 			if err != nil {
 				// Parse failure on the first line of an active session is
 				// a transient state (interleaved write); skip and retry next tick.
@@ -174,7 +177,8 @@ func listClaudeRoot(base string, spool bool) ([]Session, error) {
 				Project:   project,
 				SessionID: strings.TrimSuffix(f.Name(), ".jsonl"),
 				Path:      path,
-				Cwd:       cwd,
+				Cwd:       h.cwd,
+				Version:   h.version,
 			})
 		}
 	}
@@ -277,22 +281,23 @@ func listClaudeSubagents(base, project, parentSessionID string, spool bool) []Se
 				ClaudeAgent, project, sessionID, parentSessionID, "flattened id contains \"..\", which the receiver rejects")
 			return nil
 		}
-		cwd, err := readClaudeCwd(path)
+		sidecar := strings.TrimSuffix(path, ".jsonl") + ".meta.json"
+		if spool && !spoolSidecarRegular(sidecar) {
+			sidecar = ""
+		}
+		h, err := claudeHead(path, sidecar)
 		if err != nil {
 			return nil
 		}
-		sidecar := strings.TrimSuffix(path, ".jsonl") + ".meta.json"
-		var sub Subagent
-		if !spool || spoolSidecarRegular(sidecar) {
-			sub = readClaudeSubagentMeta(sidecar)
-		}
+		sub := h.subagent
 		sub.ParentSessionID = parentSessionID
 		out = append(out, Session{
 			Project:   project,
 			SessionID: sessionID,
 			Path:      path,
-			Cwd:       cwd,
+			Cwd:       h.cwd,
 			Subagent:  &sub,
+			Version:   h.version,
 		})
 		return nil
 	})
@@ -308,16 +313,50 @@ func spoolSidecarRegular(path string) bool {
 	return err == nil && info.Mode().IsRegular()
 }
 
+// claudeHead returns the cwd off a transcript's head and the dispatch
+// metadata off its sidecar, sidecar "" for none, reusing what an earlier
+// listing read while neither file's stat has moved. The sidecar is part of the
+// version because Claude Code can write it after the transcript's bytes. The
+// version is empty when either file could not be read, so capture reads that
+// session every tick until it can.
+func claudeHead(path, sidecar string) (head, error) {
+	files := []string{path}
+	if sidecar != "" {
+		files = append(files, sidecar)
+	}
+	version := StatVersion(files...)
+	if h, ok := knownHead(path, version); ok {
+		return h, nil
+	}
+	h := head{version: version}
+	cwd, opened, err := readClaudeCwd(path)
+	if err != nil {
+		return head{}, err
+	}
+	h.cwd = cwd
+	read := true
+	if sidecar != "" {
+		h.subagent, read = readClaudeSubagentMeta(sidecar)
+	}
+	if !opened || !read {
+		h.version = ""
+	}
+	keepHead(path, h)
+	return h, nil
+}
+
 // readClaudeSubagentMeta reads the agent-<id>.meta.json sidecar written
 // beside a subagent transcript. A missing or unparseable sidecar is not an
 // error: the transcript still ships, just without the metadata. All 1972
 // transcripts on the machine this was measured on carry one — the 13 files
 // that did not were the workflow journals, which no longer enumerate — but
-// the sidecar is the agent's to write, not ours to require.
-func readClaudeSubagentMeta(path string) Subagent {
+// the sidecar is the agent's to write, not ours to require. read is false
+// when the sidecar exists and could not be read, which says nothing about
+// what it holds.
+func readClaudeSubagentMeta(path string) (sub Subagent, read bool) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return Subagent{}
+		return Subagent{}, errors.Is(err, fs.ErrNotExist)
 	}
 	var meta struct {
 		AgentType   string `json:"agentType"`
@@ -326,12 +365,12 @@ func readClaudeSubagentMeta(path string) Subagent {
 		SpawnDepth  int    `json:"spawnDepth"`
 	}
 	if err := json.Unmarshal(data, &meta); err != nil {
-		return Subagent{}
+		return Subagent{}, true
 	}
 	return Subagent{
 		AgentType:   meta.AgentType,
 		Description: meta.Description,
 		ToolUseID:   meta.ToolUseID,
 		SpawnDepth:  meta.SpawnDepth,
-	}
+	}, true
 }

@@ -65,13 +65,23 @@ func (codexAdapter) List() ([]Session, error) {
 		if sid == "" {
 			return nil
 		}
-		cwd, start, imported, err := readCodexMeta(path)
-		if err != nil {
-			// Parse errors on the first line are logged at the capture layer
-			// via the surrounding io-class failure path; silently skip here.
-			return nil
+		// The head is reread only when the rollout's stat has moved; the
+		// version is taken before the read, so a write landing during it
+		// moves the next listing's version.
+		version := StatVersion(path)
+		h, ok := knownHead(path, version)
+		if !ok {
+			cwd, start, imported, err := readCodexMeta(path)
+			if err != nil {
+				// Parse errors on the first line are logged at the capture layer
+				// via the surrounding io-class failure path; silently skip here.
+				return nil
+			}
+			h = head{version: version, cwd: cwd, start: start, imported: imported}
+			keepHead(path, h)
 		}
-		if imported || cwd == "" {
+		cwd := h.cwd
+		if h.imported || cwd == "" {
 			return nil
 		}
 		// The slug is the storage directory and stays keyed on the directory
@@ -79,7 +89,7 @@ func (codexAdapter) List() ([]Session, error) {
 		// two are read from different values here on purpose.
 		identity := cwd
 		if isEphemeralCwd(cwd) {
-			if project := stamps.projectCwd(cwd, start); project != "" {
+			if project := stamps.projectCwd(cwd, h.start); project != "" {
 				identity = project
 			}
 		}
@@ -88,6 +98,7 @@ func (codexAdapter) List() ([]Session, error) {
 			SessionID: sid,
 			Path:      path,
 			Cwd:       identity,
+			Version:   h.version,
 		})
 		return nil
 	})

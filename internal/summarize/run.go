@@ -99,6 +99,7 @@ func run(ctx context.Context, opts Options) error {
 
 	tick := time.NewTicker(opts.Interval)
 	defer tick.Stop()
+	fullSweepAt := time.Now()
 
 	// Sweeps run one at a time on this goroutine: a tick that fires while a
 	// sweep is still going waits for it rather than overlapping it.
@@ -108,6 +109,10 @@ func run(ctx context.Context, opts Options) error {
 			log.Print("watch: shutdown requested")
 			return nil
 		case <-tick.C:
+			if time.Since(fullSweepAt) >= fullSweepInterval {
+				st.ForgetCurrent()
+				fullSweepAt = time.Now()
+			}
 			r := sweep(ctx, st, opts.ReceivedDir, opts.Force, opts.Verbose)
 			if r.parsed > 0 || r.errored > 0 {
 				report(r, opts.DBPath)
@@ -133,6 +138,12 @@ func markSweep(ctx context.Context, st *summaries.Store) {
 		log.Printf("mark sweep: %v", err)
 	}
 }
+
+// fullSweepInterval is how long a watch trusts that a session it found current
+// stays current while its files' stats do not move. Past it the next sweep
+// asks the database again, so a row changed by another process or by hand is
+// refolded. The first sweep of a run asks about every session.
+const fullSweepInterval = 10 * time.Minute
 
 // projectStateInterval spaces project_state rebuilds under --watch. A rebuild
 // reads every session and commit, shells tk once and resolves every checkout
@@ -343,7 +354,21 @@ func walkAgent(ctx context.Context, st *summaries.Store, agent summary.Agent,
 		}
 		project := projectSlug(root, path)
 		sessionID := strings.TrimSuffix(filepath.Base(path), ".jsonl")
-		// Checked ahead of currency so an import copy an earlier sweep
+		// A background dispatch outlives the parent's last record, so a
+		// subagent transcript can still be growing while the parent file
+		// sits unchanged. Currency tracks the newer of the two, or those
+		// rows keep a truncated span until the next --rebuild.
+		size, mtime := info.Size(), info.ModTime()
+		if subMtime, ok := newestSubagentMtime(path); ok && subMtime.After(mtime) {
+			mtime = subMtime
+		}
+		// Ahead of anything that opens a file: an unchanged session this
+		// handle already folded, purged or found current costs only its stats.
+		if !force && st.FoldedUnchanged(path, size, mtime) {
+			r.skipped++
+			return nil
+		}
+		// Checked ahead of the row so an import copy an earlier sweep
 		// folded is purged rather than skipped as current.
 		if agent == summary.AgentCodex {
 			imported, err := codexImportCopy(path)
@@ -362,40 +387,29 @@ func walkAgent(ctx context.Context, st *summaries.Store, agent summary.Agent,
 				if removed {
 					log.Printf("purge %s: codex external import", path)
 				}
+				st.RecordCurrent(path, size, mtime)
+				r.skipped++
+				return nil
+			}
+		}
+		if !force {
+			current, err := st.SessionAlreadyCurrent(string(agent), sessionID, size, mtime)
+			if err != nil {
+				log.Printf("check %s: %v", path, err)
+			} else if current {
+				st.RecordCurrent(path, size, mtime)
 				r.skipped++
 				return nil
 			}
 		}
 		cwdRaw, gitRemote := readMetaSidecar(path)
-		// A background dispatch outlives the parent's last record, so a
-		// subagent transcript can still be growing while the parent file
-		// sits unchanged. Currency tracks the newer of the two, or those
-		// rows keep a truncated span until the next --rebuild.
-		mtime := info.ModTime()
-		if subMtime, ok := newestSubagentMtime(path); ok && subMtime.After(mtime) {
-			mtime = subMtime
-		}
 		source := summaries.SourceInfo{
 			Project:   project,
 			Path:      path,
-			Size:      info.Size(),
+			Size:      size,
 			Mtime:     mtime,
 			CwdRaw:    cwdRaw,
 			GitRemote: gitRemote,
-		}
-		if !force {
-			if st.FoldedUnchanged(path, source.Size, source.Mtime) {
-				r.skipped++
-				return nil
-			}
-			current, err := st.SessionAlreadyCurrent(string(agent), sessionID,
-				source.Size, source.Mtime)
-			if err != nil {
-				log.Printf("check %s: %v", path, err)
-			} else if current {
-				r.skipped++
-				return nil
-			}
 		}
 		if err := summarizeOne(ctx, st, agent, sessionID, source, verbose); err != nil {
 			log.Printf("summarize %s: %v", path, err)

@@ -502,7 +502,7 @@ loom status
 tail -f ~/.loom/transport/shipper.log
 ```
 
-First tick walks every session under `~/.claude/projects/` and `~/.codex/sessions/` and ships each one in full. Subsequent ticks ship only new bytes per session.
+First tick walks every session under `~/.claude/projects/` and `~/.codex/sessions/` and ships each one in full. Subsequent ticks ship only new bytes per session, and the daemon remembers what it has already captured and shipped: a session whose files' size and mtime have not moved costs a tick a stat per file and nothing it has to open. Every 10 minutes, and on every start, the daemon drops that memory and reads every session again, so a change made behind it, such as a cursor edited by hand or a `loom shipper once` run beside it, is picked up within that interval. The summarizer under `--watch` does the same with the sessions its database reports current, asking again every 10 minutes. `loom status` always measures from disk. Measured costs are in [`docs/idle-cost.md`](./docs/idle-cost.md).
 
 ---
 

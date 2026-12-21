@@ -113,6 +113,9 @@ type tickCounts struct {
 	skipped       int
 	failed        int
 	byClass       map[errClass]int
+	// pending is what the ship pass left not fully shipped, measured as
+	// pendingSessions does; nil when staging could not be listed.
+	pending map[string]bool
 }
 
 func (t *tickCounts) addFail(c errClass) {
@@ -181,7 +184,9 @@ func Once() {
 	if healthErr != nil {
 		hClass := classify(healthErr)
 		log.Printf("fail stage=healthcheck class=%s err=%q", hClass, healthErr)
-		refreshPending(state)
+		if pending, _ := pendingSessions(seen.shipped); pending != nil {
+			state.PendingSessions = pending
+		}
 		maybeNotify(cfg, state, notify.Event{
 			Kind:    notify.KindReceiverDown,
 			Title:   "loom-shipper: receiver unavailable",
@@ -193,7 +198,9 @@ func Once() {
 		state.LastSuccessTS = now
 
 		shipPass(cfg, &counts)
-		refreshPending(state)
+		if counts.pending != nil {
+			state.PendingSessions = counts.pending
+		}
 		shipSummary = fmt.Sprintf("shipped=%d skipped=%d failed=%d%s",
 			counts.shipped, counts.skipped, counts.failed, counts.classBreakdown())
 
@@ -245,9 +252,18 @@ func Daemon(ctx context.Context) error {
 	d := cfg.Interval()
 	log.Printf("daemon starting interval=%s", d)
 
+	var fullPassAt time.Time
+	tick := func() {
+		if time.Since(fullPassAt) >= fullPassInterval {
+			forgetSeen()
+			fullPassAt = time.Now()
+		}
+		Once()
+	}
+
 	// Run once immediately so the agent gets fresh data on launchd's first
 	// spawn, then settle into the ticker cadence.
-	Once()
+	tick()
 
 	t := time.NewTicker(d)
 	defer t.Stop()
@@ -257,7 +273,7 @@ func Daemon(ctx context.Context) error {
 			log.Printf("daemon shutdown requested")
 			return nil
 		case <-t.C:
-			Once()
+			tick()
 		}
 	}
 }
@@ -305,6 +321,11 @@ func captureAdapters(counts *tickCounts, adapters []source.Adapter) {
 			// A subagent gets its own cursor, namespaced under its parent.
 			key := s.Key()
 			parent := s.ParentID()
+			seenKey := agent + "/" + key
+			staged := stagedSession{version: s.Version, path: s.Path, project: s.Project, cwd: s.Cwd}
+			if alreadyStaged(seenKey, staged) {
+				continue
+			}
 			from, err := cursor.Read(cursor.KindSource, agent, key)
 			if err != nil {
 				log.Printf("fail stage=capture agent=%s project=%s session=%s parent=%s class=io err=%q",
@@ -326,7 +347,9 @@ func captureAdapters(counts *tickCounts, adapters []source.Adapter) {
 			// bytes are still unshipped (a lagging or failed ship pass), not
 			// one landing after the last delta shipped — that one refreshes
 			// staging and never reaches the receiver. WriteSubagent skips the
-			// rewrite when nothing changed, so the every-tick call is a read.
+			// rewrite when nothing changed; the session's Version covers the
+			// source sidecar, so it is called only when that may have moved.
+			sidecarWritten := true
 			if s.Subagent != nil {
 				if err := staging.WriteSubagent(agent, s.Project, parent, s.SessionID, staging.Subagent{
 					ParentSessionID: s.Subagent.ParentSessionID,
@@ -337,9 +360,13 @@ func captureAdapters(counts *tickCounts, adapters []source.Adapter) {
 				}); err != nil {
 					log.Printf("fail stage=capture agent=%s project=%s session=%s parent=%s class=io err=%q (subagent meta)",
 						agent, s.Project, s.SessionID, parent, err)
+					sidecarWritten = false
 				}
 			}
 			if len(data) == 0 {
+				if sidecarWritten {
+					markStaged(seenKey, staged)
+				}
 				continue
 			}
 			if err := staging.Append(agent, s.Project, parent, s.SessionID, data); err != nil {
@@ -375,6 +402,11 @@ func captureAdapters(counts *tickCounts, adapters []source.Adapter) {
 			log.Printf("capture agent=%s project=%s session=%s parent=%s bytes=%d offset=%d→%d",
 				agent, s.Project, s.SessionID, parent, len(data), from, to)
 			counts.captured++
+			// The version predates the read, so bytes it did not cover move
+			// the next pass's version and are read then.
+			if sidecarWritten {
+				markStaged(seenKey, staged)
+			}
 		}
 	}
 }
@@ -398,6 +430,8 @@ func resolveGitRemote(cwd string) string {
 
 // ---------- ship pass ----------
 
+// shipPass ships every staged delta, then leaves in counts.pending what is
+// still not fully shipped, so the tick needs no second walk to count it.
 func shipPass(cfg *Config, counts *tickCounts) {
 	agents, err := staging.AgentDirs()
 	if err != nil {
@@ -405,6 +439,7 @@ func shipPass(cfg *Config, counts *tickCounts) {
 		counts.addFail(classIO)
 		return
 	}
+	counts.pending = map[string]bool{}
 	for _, agent := range agents {
 		entries, err := staging.List(agent)
 		if err != nil {
@@ -412,17 +447,68 @@ func shipPass(cfg *Config, counts *tickCounts) {
 			counts.addFail(classIO)
 			continue
 		}
+		ship := func(e staging.Entry) { shipOne(cfg, e, counts) }
 		if agent == source.ExecutionsAgent && len(entries) > 0 {
 			if _, err := registryDestination(entries[0].Project); err != nil {
 				log.Printf("fail stage=ship agent=%s err=%q", agent, err)
 				counts.addFail(classIO)
+				ship = nil
+			}
+		}
+		skipped, _ := visitStaged(agent, entries, seen.shipped, ship, counts.pending)
+		if ship != nil {
+			counts.skipped += skipped
+		}
+	}
+}
+
+// visitStaged hands ship, when it is non-nil, each of one agent's staged
+// transcripts not known to be fully shipped, then adds to pending each that is
+// not, by the measure pendingSessions documents. known maps a staging path to
+// the StatVersion it was last found fully shipped at, and is kept current; a
+// nil known reads every transcript. It returns how many it skipped as known,
+// and what could not be read.
+func visitStaged(agent string, entries []staging.Entry, known map[string]string, ship func(staging.Entry), pending map[string]bool) (int, error) {
+	occurrences := map[string]int{}
+	for _, e := range entries {
+		occurrences[e.Key()]++
+	}
+	skipped := 0
+	var errs []error
+	for _, e := range entries {
+		key := notify.SessionKey(agent, e.Key())
+		// Transcripts sharing a key share one ship cursor, which shipping
+		// either moves, so neither is ever known shipped.
+		shared := occurrences[e.Key()] > 1
+		version := ""
+		if known != nil && !shared {
+			// Taken before the ship: bytes staged after it move the version.
+			version = source.StatVersion(e.Path)
+			if version != "" && known[e.Path] == version {
+				skipped++
 				continue
 			}
 		}
-		for _, e := range entries {
-			shipOne(cfg, e, counts)
+		if ship != nil {
+			ship(e)
+		}
+		size, sizeErr := source.Size(e.Path)
+		shipOff, cursorErr := cursor.Read(cursor.KindShip, agent, e.Key())
+		if err := errors.Join(sizeErr, cursorErr); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", key, err))
+		}
+		if sizeErr != nil || cursorErr != nil || shipOff != size || shared {
+			pending[key] = true
+			if known != nil {
+				delete(known, e.Path)
+			}
+			continue
+		}
+		if version != "" {
+			known[e.Path] = version
 		}
 	}
+	return skipped, errors.Join(errs...)
 }
 
 func shipOne(cfg *Config, e staging.Entry, counts *tickCounts) {
@@ -446,6 +532,7 @@ func shipOne(cfg *Config, e staging.Entry, counts *tickCounts) {
 		counts.skipped++
 		return
 	}
+	e = staging.ReadSidecars(e)
 	req := wire.IngestRequest{
 		Agent:      e.Agent,
 		Project:    e.Project,
@@ -610,17 +697,19 @@ func (c *Config) httpClient(timeout time.Duration) *http.Client {
 func refreshPending(state *notify.State) {
 	// Best effort: what could be listed replaces the last count, and only a
 	// staging dir that can't be read at all leaves it standing.
-	if pending, _ := pendingSessions(); pending != nil {
+	if pending, _ := pendingSessions(nil); pending != nil {
 		state.PendingSessions = pending
 	}
 }
 
-// pendingSessions returns the staged sessions not fully shipped. A non-nil
-// error means the set is not a measurement: an agent whose staging could not
-// be listed is missing from it, a session whose size or ship cursor could not
-// be read is in it on no evidence, and it is nil when the staging dir itself
-// could not be listed.
-func pendingSessions() (map[string]bool, error) {
+// pendingSessions returns the staged sessions not fully shipped: those whose
+// ship cursor is not at the staged file's size, and every one of two or more
+// sharing a key. A non-nil error means the set is not a measurement: an agent
+// whose staging could not be listed is missing from it, a session whose size
+// or ship cursor could not be read is in it on no evidence, and it is nil when
+// the staging dir itself could not be listed. known is as visitStaged takes
+// it; a caller measuring from disk passes nil.
+func pendingSessions(known map[string]string) (map[string]bool, error) {
 	pending := map[string]bool{}
 	agents, err := staging.AgentDirs()
 	if err != nil {
@@ -633,19 +722,8 @@ func pendingSessions() (map[string]bool, error) {
 			errs = append(errs, err)
 			continue
 		}
-		occurrences := map[string]int{}
-		for _, e := range entries {
-			occurrences[e.Key()]++
-		}
-		for _, e := range entries {
-			size, sizeErr := source.Size(e.Path)
-			shipOff, cursorErr := cursor.Read(cursor.KindShip, agent, e.Key())
-			if err := errors.Join(sizeErr, cursorErr); err != nil {
-				errs = append(errs, fmt.Errorf("%s: %w", notify.SessionKey(agent, e.Key()), err))
-			}
-			if sizeErr != nil || cursorErr != nil || shipOff != size || occurrences[e.Key()] > 1 {
-				pending[notify.SessionKey(agent, e.Key())] = true
-			}
+		if _, err := visitStaged(agent, entries, known, nil, pending); err != nil {
+			errs = append(errs, err)
 		}
 	}
 	return pending, errors.Join(errs...)
@@ -746,7 +824,7 @@ func ReadSyncHealth() (SyncHealth, error) {
 			h.LastSuccess = &state.LastSuccessTS
 		}
 	}
-	pending, pendingErr := pendingSessions()
+	pending, pendingErr := pendingSessions(nil)
 	if pendingErr != nil {
 		pendingErr = fmt.Errorf("count unshipped sessions: %w", pendingErr)
 	} else {

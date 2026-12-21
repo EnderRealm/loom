@@ -87,7 +87,7 @@ func (cursorAdapter) List() ([]Session, error) {
 		// Taken before any read, so a write landing mid-tick moves the next
 		// tick's version and is re-read rather than missed.
 		dir := filepath.Dir(path)
-		version := cursorVersion(path, path+"-wal", filepath.Join(dir, "meta.json"), filepath.Join(dir, "prompt_history.json"))
+		version := StatVersion(path, path+"-wal", filepath.Join(dir, "meta.json"), filepath.Join(dir, "prompt_history.json"))
 		meta, err := readCursorMetadata(path)
 		if err != nil {
 			failures = append(failures, fmt.Errorf("cursor %s: %w", path, err))
@@ -136,30 +136,6 @@ func decodeCursorMetadata(raw string, sid string) (cursorMetadata, error) {
 	return meta, nil
 }
 
-// cursorVersion fingerprints files by stat alone: opening a WAL store, even
-// read-only, writes its -shm, which is why -shm is never part of a version.
-// A zero-length file counts as absent since it holds nothing to read; that
-// keeps the empty -wal a read-only open creates, once the writer has
-// checkpointed and removed it, from moving the version. Empty when a stat
-// fails, meaning unknown.
-func cursorVersion(paths ...string) string {
-	var b strings.Builder
-	for _, p := range paths {
-		info, err := os.Stat(p)
-		switch {
-		case errors.Is(err, os.ErrNotExist):
-			b.WriteString("-|")
-		case err != nil:
-			return ""
-		case info.Size() == 0:
-			b.WriteString("-|")
-		default:
-			fmt.Fprintf(&b, "%d:%d|", info.Size(), info.ModTime().UnixNano())
-		}
-	}
-	return b.String()
-}
-
 type cachedCursorMetadata struct {
 	version string
 	meta    cursorMetadata
@@ -175,7 +151,7 @@ var cursorMetadataCache = struct {
 }{entries: map[string]cachedCursorMetadata{}}
 
 func readCursorMetadata(path string) (cursorMetadata, error) {
-	version := cursorVersion(path, path+"-wal")
+	version := StatVersion(path, path+"-wal")
 	cursorMetadataCache.Lock()
 	cached, ok := cursorMetadataCache.entries[path]
 	cursorMetadataCache.Unlock()

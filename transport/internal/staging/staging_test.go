@@ -52,7 +52,8 @@ func TestWriteIdentitySkipsUnchanged(t *testing.T) {
 }
 
 // A subagent stages under its parent — mirroring the receiver layout — and
-// lists back with everything the ship pass needs to rebuild the payload.
+// lists back, with its sidecars read, with everything the ship pass needs to
+// rebuild the payload.
 func TestListReturnsSubagentsAlongsideSessions(t *testing.T) {
 	t.Setenv("LOOM_HOME", t.TempDir())
 
@@ -99,7 +100,7 @@ func TestListReturnsSubagentsAlongsideSessions(t *testing.T) {
 	}
 	byKey := map[string]Entry{}
 	for _, e := range entries {
-		byKey[e.Key()] = e
+		byKey[e.Key()] = ReadSidecars(e)
 	}
 
 	top, ok := byKey[testParent]
