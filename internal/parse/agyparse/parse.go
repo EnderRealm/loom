@@ -152,6 +152,8 @@ func (st *state) planner(sp step, ts time.Time) {
 	}
 	if sp.InputTokens == nil || sp.OutputTokens == nil || sp.CacheReadTokens == nil {
 		st.bumpUnknown(stepPlannerResponse, "usage_unavailable", ts)
+		// Session-wide: a sum that leaves a call out is not a measured total.
+		st.s.UsageUnavailable = true
 	}
 	in, out, cache := deref(sp.InputTokens), deref(sp.OutputTokens), deref(sp.CacheReadTokens)
 	t.InputTokens += in

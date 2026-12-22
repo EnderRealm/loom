@@ -63,6 +63,10 @@ versioning follows [SemVer](https://semver.org/spec/v2.0.0.html).
   none, a ship tick from 2,897 to 116 CPU-ms and 88,204 files to 4, and a
   9,000-session summarizer sweep from 731 to 138 CPU-ms and 13,300 files to
   none. `loom status` still measures from disk. See `docs/idle-cost.md`.
+- An Antigravity CLI session with a model call that reports no input,
+  cache-read or output count is stored with its usage unavailable (NULL)
+  instead of counting the missing value as zero. An explicit zero is still a
+  measured zero.
 
 ## [1.15.0] — 2026-11-25 — Machine-readable status
 

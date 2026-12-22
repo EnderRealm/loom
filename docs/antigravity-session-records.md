@@ -76,7 +76,14 @@ a capture failure for that session.
 The transcript reports input, cache-read and output tokens per model call, and
 loom records exactly those. Thinking tokens and totals are not in the JSONL
 (agy reports them only in the print stream and the protobuf store), and there
-is no cache-write counter: those stay zero, which here means unreported.
+is no cache-write counter: in a session with known usage those stay zero, which
+here means unreported.
+
+A `PLANNER_RESPONSE` missing any of the three fields makes the whole session's
+usage unavailable, since a sum that leaves a call out is not a measured total:
+`usage_known` is 0 and every token column on the session and its turns is
+NULL, cache-write included. An explicit zero is a measured zero and is stored
+as 0.
 
 The run report treats `antigravity-cli` under `unknown` cache semantics: the
 transcript does not say whether `input_tokens` includes the cache read, so a

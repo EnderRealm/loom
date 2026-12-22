@@ -1,12 +1,16 @@
 package agyparse
 
 import (
+	"context"
+	"database/sql"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"loom/internal/parse/summary"
+	"loom/internal/summaries"
 )
 
 // The retained fixture is warp's tests/fixtures/antigravity/transcript_full.jsonl,
@@ -113,4 +117,77 @@ func TestParseToolError(t *testing.T) {
 	if len(s.Unknown) != 1 || s.Unknown[0].Type != "SOMETHING_NEW" {
 		t.Errorf("Unknown = %+v", s.Unknown)
 	}
+}
+
+// A call that omits a usage field leaves the session's usage unreported, which
+// is stored NULL even though another call reports its own; explicit zeros are
+// a measurement and are stored as 0.
+func TestStoredUsage(t *testing.T) {
+	zero := sql.NullInt64{Valid: true}
+	null := sql.NullInt64{}
+	for _, tc := range []struct {
+		name  string
+		usage string
+		known bool
+		want  sql.NullInt64
+	}{
+		{"missing input_tokens", `"cache_read_tokens":10263,"output_tokens":78`, false, null},
+		{"missing cache_read_tokens", `"input_tokens":2360,"output_tokens":78`, false, null},
+		{"missing output_tokens", `"input_tokens":2360,"cache_read_tokens":10263`, false, null},
+		{"explicit zeros", `"input_tokens":0,"cache_read_tokens":0,"output_tokens":0`, true, zero},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := strings.Join([]string{
+				`{"step_index":0,"type":"USER_INPUT","status":"DONE","created_at":"2026-12-05T23:37:23Z","content":"run it"}`,
+				`{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-05T23:37:29Z","model":"gemini-4-neon-low",` + tc.usage + `}`,
+				`{"step_index":2,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-05T23:37:33Z","model":"gemini-4-neon-low","input_tokens":0,"cache_read_tokens":0,"output_tokens":0}`,
+			}, "\n") + "\n"
+			s, err := Parse(strings.NewReader(in))
+			if err != nil {
+				t.Fatal(err)
+			}
+			known, stored := storedUsage(t, s)
+			if known != tc.known {
+				t.Errorf("usage_known = %t, want %t", known, tc.known)
+			}
+			for col, got := range stored {
+				if got != tc.want {
+					t.Errorf("%s = %+v, want %+v", col, got, tc.want)
+				}
+			}
+		})
+	}
+}
+
+// storedUsage writes s to a fresh summaries database and reads back
+// usage_known and the token columns of its session and its one turn.
+func storedUsage(t *testing.T, s *summary.SessionSummary) (bool, map[string]sql.NullInt64) {
+	t.Helper()
+	st, err := summaries.Open(filepath.Join(t.TempDir(), "summaries.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	s.SessionID = "conv-1"
+	if err := st.WriteSummary(context.Background(), s, summaries.SourceInfo{}); err != nil {
+		t.Fatal(err)
+	}
+	var known bool
+	if err := st.DB().QueryRow(`SELECT usage_known FROM sessions`).Scan(&known); err != nil {
+		t.Fatal(err)
+	}
+	stored := map[string]sql.NullInt64{}
+	for table, cols := range map[string][]string{
+		"sessions": {"input_tokens", "output_tokens", "cache_read_tokens"},
+		"turns":    {"input_tokens", "output_tokens", "cache_read_tokens", "cache_creation_tokens", "cache_creation_1h_tokens"},
+	} {
+		for _, col := range cols {
+			var v sql.NullInt64
+			if err := st.DB().QueryRow(`SELECT ` + col + ` FROM ` + table).Scan(&v); err != nil {
+				t.Fatal(err)
+			}
+			stored[table+"."+col] = v
+		}
+	}
+	return known, stored
 }
