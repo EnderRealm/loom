@@ -24,8 +24,8 @@ func newFrictionCmd() *cobra.Command {
 			"active day, each with its total events, first and last seen, active-day count and " +
 			"sessions affected. Density is the sort because absolute count is dominated by " +
 			"chronic noise already tolerated.\n\n" +
-			"This is a counter and a ranked view. Nothing here has a threshold, triggers " +
-			"extraction or calls a model: --sessions names the session ids carrying a signature " +
+			"This is a counter and a ranked view. Nothing here has a threshold or " +
+			"calls a model: --sessions names the session ids carrying a signature " +
 			"so a knowledge pass can be pointed at them by hand.",
 		Args:          cobra.NoArgs,
 		SilenceUsage:  true,

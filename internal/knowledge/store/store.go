@@ -1,14 +1,14 @@
 // Package store is the single entry point for writing the durable knowledge
 // store at ~/.loom/knowledge. Every writer — the TUI's promote, reject and edit
-// gestures, the retrospect run's log.md entry, and, through `loom knowledge
-// write`, the Python extractor — performs its writes inside an Apply closure,
-// and Apply commits what the closure touched. Committing is a property of this
-// package rather than of each caller, so a new writer carries no commit code and
-// cannot forget one; the store's rules (writes confined to the store,
-// path-scoped commits, an untouched dirty tree, the non-repo and enclosing-repo
-// sentinels, record sanitization) live here and nowhere else. ApplyDeferred
-// hands the caller when the store's commit runs — never what it does — for the
-// writer that cannot block where Apply returns.
+// gestures, `loom knowledge scope add` and `loom knowledge write` — performs
+// its writes inside an Apply closure, and Apply commits what the closure
+// touched. Committing is a property of this package rather than of each caller,
+// so a new writer carries no commit code and cannot forget one; the store's
+// rules (writes confined to the store, path-scoped commits, an untouched dirty
+// tree, the non-repo and enclosing-repo sentinels, record sanitization) live
+// here and nowhere else. ApplyDeferred hands the caller when the store's commit
+// runs — never what it does — for the writer that cannot block where Apply
+// returns.
 package store
 
 import (
@@ -369,12 +369,10 @@ func Apply(message string, fn func(*Tx) error) (Warn, error) {
 	return ApplyIn(knowledge.Root(), message, fn)
 }
 
-// ApplyIn is Apply against a named store root, for the caller that does not
-// resolve the store the way knowledge.Root() does: internal/extract takes it
-// from the extractor's persisted tunables, which may name a store the process
-// environment does not. The root travels with the unit of work rather than being
-// re-resolved per rule, so the containment check, the writes and the commit are
-// all held against the same store.
+// ApplyIn is Apply against a named store root, for the caller that has already
+// resolved the store and built its paths under it. The root travels with the
+// unit of work rather than being re-resolved per rule, so the containment
+// check, the writes and the commit are all held against the same store.
 func ApplyIn(root, message string, fn func(*Tx) error) (Warn, error) {
 	commit, err := ApplyDeferred(root, message, fn)
 	return commit(), err

@@ -1,6 +1,6 @@
 # Loom
 
-Loom captures agent session transcripts, ships them to a central receiver, folds them into a normalized summary database, and surfaces both raw state and durable knowledge through an interactive TUI. See `docs/overview.md` for the project philosophy.
+Loom captures agent session transcripts, ships them to a central receiver, folds them into a normalized summary database, keeps a store of durable knowledge, and answers queries over both through an interactive TUI and JSON commands. It does not extract knowledge from sessions. See `docs/overview.md` for the project philosophy.
 
 ## Status
 
@@ -8,13 +8,13 @@ Loom captures agent session transcripts, ships them to a central receiver, folds
 | ------------ | ---------- | ------------------------------------------------------------------ |
 | `transport`  | v1, usable | Ships agent session JSONL files to a central receiver              |
 | `summarizer` | v1, usable | Folds received sessions into `~/.loom/summaries.db` (sqlite)       |
-| `extractor`  | v1, usable | Runs `extractors/extract.py` over newly summarized sessions        |
+| `knowledge`  | v1, usable | Reads and writes the durable knowledge store                       |
 | `tui`        | v1, usable | Interactive dashboard for projects, sessions, and knowledge        |
 | `loom` CLI   | v1, usable | Unified entry point (`tui`, `summarize`, `install`, `status`, ...) |
 
 **Agents supported:** Claude Code (sessions at `~/.claude/projects/<sanitized-cwd>/<uuid>.jsonl`) and Codex CLI (rollouts at `~/.codex/sessions/**/rollout-<ts>-<uuid>.jsonl`). Cursor CLI SQLite sessions at `~/.cursor/chats/<workspace-hash>/<uuid>/store.db` and their children are captured and summarized too. See [Cursor summary mappings and coverage](docs/cursor-session-records.md). Antigravity CLI (agy) transcripts at `<sessions dir>/<conversation-id>/.system_generated/logs/transcript_full.jsonl` are captured when warp's `~/.warp/harnesses.json` names that sessions dir. See [Antigravity CLI session records](docs/antigravity-session-records.md).
 
-`extractors/` is a Python project (truth/decision extraction from session summaries) that operates over the durable knowledge store at `~/.loom/knowledge/` — its own git repo, see that store's `SCHEMA.md`. The TUI reads that store and the `loom extract` agent invokes `extract.py` against new sessions. Every write to the store — from the TUI's promote/reject/edit gestures and from the Python extractor alike — goes through one Go entry point that commits what it wrote and pushes the commit; see [`docs/knowledge-store-writes.md`](./docs/knowledge-store-writes.md). What the extraction path strips out of transcript text, where that text is allowed to flow, and what a consumer may trust it for are in [`docs/transcript-trust-and-redaction.md`](./docs/transcript-trust-and-redaction.md). Extraction is gated per project on a scope directory in that store, and which name a session resolves to — plus how to onboard a project that has none — is in [`docs/knowledge-scopes.md`](./docs/knowledge-scopes.md). The extractor routes each candidate to one of two destinations — a truth for promotion, or a ticket for filing into tk after a duplicate check — both behind human review; see [`docs/candidate-destinations.md`](./docs/candidate-destinations.md).
+The durable knowledge store at `~/.loom/knowledge/` is its own git repo; see its `SCHEMA.md`. `LOOM_KNOWLEDGE_ROOT` in the environment names a different one. The TUI browses it and is where a candidate is promoted, filed as a ticket or rejected ([`docs/candidate-review.md`](./docs/candidate-review.md)), and `loom relevant` ranks its validated artifacts against a ticket. Every write goes through one Go entry point that commits what it wrote and pushes the commit; see [`docs/knowledge-store-writes.md`](./docs/knowledge-store-writes.md). A project has a scope directory in the store; how a session resolves to one, and how to onboard a project that has none, is in [`docs/knowledge-scopes.md`](./docs/knowledge-scopes.md). Where transcript text flows and what a consumer may trust it for are in [`docs/transcript-trust-and-redaction.md`](./docs/transcript-trust-and-redaction.md).
 
 ## Prerequisites
 
@@ -31,15 +31,16 @@ loom/
   internal/
     config/                            # loom-wide config (Home, config.json schema)
     launchd/                           # plist generation + bootout/bootstrap helpers
+    knowledge/                         # knowledge store reads, ranking, and its one write path
     parse/                             # session-transcript parsers + sqlite store
+    scope/                             # which knowledge scope a session belongs to
     summarize/                         # received → summaries.db sweep
     tui/                               # interactive dashboard
   transport/
     shipper/                           # client logic (capture, ship, daemon)
     receiver/                          # server logic (HTTP ingest)
     internal/                          # wire, cursor, source, staging, notify
-  docs/  extractors/                   # non-Go subsystems
-  knowledge/                           # eval fixtures only — durable store is ~/.loom/knowledge/
+  docs/                                # design and contract docs
 ```
 
 Everything is driven by the unified `loom` binary.
@@ -59,7 +60,7 @@ curl -fsSL "https://github.com/EnderRealm/loom/releases/download/v${VER}/loom_${
 Then install the launchd agents you want and the updater that keeps the binary on the latest release:
 
 ```sh
-loom install server     # or remote / receiver / summarizer / extractor / shipper
+loom install server     # or remote / receiver / summarizer / shipper
 loom install updater     # downloads + installs each new release; see Auto-update
 ```
 
@@ -77,11 +78,10 @@ go build -o ./loom ./cmd/loom    # or: make dev
 ### Install launchd agents
 
 ```sh
-loom install server             # receiver + summarizer + extractor; records role=server
+loom install server             # receiver + summarizer; records role=server
 loom install remote             # shipper (client side); records role=remote
 loom install receiver           # receiver only
 loom install summarizer         # summarizer only
-loom install extractor          # knowledge extraction trigger only
 loom install shipper            # shipper only (no role change)
 loom install updater            # keep the binary on the latest release — see Auto-update
 loom uninstall                  # remove all loom launchd agents
@@ -90,7 +90,7 @@ loom ui                         # open the dashboard (alias: loom tui)
 loom ui --run <id>              # open on one run's detail; w lists recent runs
 ```
 
-The `server` and `remote` profiles also record the machine's role under `$LOOM_HOME/role`. `loom dev` and `loom status` scope their health rollup to the daemons that role expects, so a `remote` machine running only the shipper no longer reports "degraded" for the receiver/summarizer it was never meant to run. Installing individual components (`receiver`, `summarizer`, `extractor`, `shipper`, `updater`) leaves the role untouched.
+The `server` and `remote` profiles also record the machine's role under `$LOOM_HOME/role`. `loom dev` and `loom status` scope their health rollup to the daemons that role expects, so a `remote` machine running only the shipper no longer reports "degraded" for the receiver/summarizer it was never meant to run. Installing individual components (`receiver`, `summarizer`, `shipper`, `updater`) leaves the role untouched.
 
 `install.sh` is preserved as a thin forwarder for muscle memory: each `--install-X` flag does `go build -o $LOOM_BIN_DIR/loom ./cmd/loom` then `loom install X`. Either entry point works; new docs prefer the `loom` binary directly.
 
@@ -135,61 +135,6 @@ sudo ~engine/.local/bin/loom uninstall --system   # removes both daemons and the
 - **The binary must be the user's.** The updater runs as that user and replaces the binary in place, so install refuses a binary (or a directory holding it) the user does not own. Run the user's own copy under sudo, as above.
 - **Restart via a narrow sudoers grant.** A LaunchDaemon can only be restarted by root, so install writes `/etc/sudoers.d/loom` (root:wheel 0440, checked with `visudo -cf` before it is moved into place) granting the user `NOPASSWD` for exactly four command lines — `/bin/launchctl bootout system/<label>` and `/bin/launchctl bootstrap system /Library/LaunchDaemons/<label>.plist` for `com.loom.shipper` and `com.loom.updater` — and nothing else. After installing a release the updater restarts each daemon with `sudo -n` and those exact argv, then checks it came back on the new binary. Root never fetches from the network: the download and install run as the user. A root updater, or a root restart helper, would have put network-fetched code or a privileged entry point in root's hands; the grant does neither.
 - **Plists are not rewritten by the updater.** In system mode the updater restarts the daemons from their existing plists (it cannot write `/Library`). A release that changes a plist's shape takes effect when `loom install --system` is re-run.
-
-### Knowledge extraction
-
-The `loom extract` agent closes the loop between capture and the durable knowledge store: every sweep it walks summarized sessions that have not been extracted yet and runs `extractors/extract.py` over each one, so candidates land in `~/.loom/knowledge/_candidates/<type>s/<scope>/` and show up in the TUI's candidate review screen.
-
-```sh
-loom install extractor
-tail -f ~/.loom/extractor.log
-```
-
-- **Scope** comes from the repo's `.loom-project` marker whenever the session's recorded cwd names a checkout on this host: the walk runs from that directory up to the repo root and the nearest usable marker wins, the same walk [`extractors/resolve_project.py`](./extractors/resolve_project.py) does. Otherwise it is the basename of the session's normalized git remote (`github.com/enderrealm/loom` → `loom`). Either name must be one safe path segment with a `knowledge/truths/<scope>/` directory behind it; a marker that isn't is skipped and the walk continues, so a session whose marker chain yields nothing still resolves through its remote. A session that resolves through neither is **not extracted** — there is no default scope, since a wrong default files a project's truths under another project's name irreversibly. That exclusion is counted in the sweep's summary rather than recorded in the ledger, so creating the missing directory later rescues the sessions it was created for: `loom status` lists the scopes this host's sessions resolve to that have none, and `loom knowledge scope add <name>` creates one (committed and pushed). See [`docs/knowledge-scopes.md`](./docs/knowledge-scopes.md), which also covers what collides and why the `.loom-project` marker is the tiebreaker. Two deliberate divergences from `resolve_project.py`: a marker's value is lowercased here (a resolved scope is lowercase by construction), and the `truths/<scope>/` check has no counterpart there, since it has no knowledge store to consult.
-- **The log accounts for the derivation.** Every extraction line carries `source=marker` or `source=git-remote`. A marker that names a different scope than the remote does is logged outright, naming both — one of the two is stale and only you can say which — as are a marker the store can't accept (the walk continues up past it), a marker that exists but can't be read at all (a symlink, which is never followed; a non-regular file; bytes that aren't UTF-8; more than 4 KiB, which is not a one-line marker), and a winning marker below the repo root (as likely a vendored subtree's declaration as the project's). Those lines state a fact about a repo rather than about a session, so each is stated once per run however many of that repo's sessions are resolved, and a rejected name is echoed truncated — it is arbitrary file content, and the log is an audit record. "No marker here" is silent; it is most of every walk.
-- **Forward only.** A watermark is stamped in `~/.loom/extract.state` the first time the agent runs; sessions summarized before it are left alone. The historical backlog is `loom extract --backfill`'s job (below).
-- **Claude Code, Cursor CLI and Antigravity CLI** transcripts are supported. Cursor journals use the installed Loom parser through `LOOM_BIN` (or `loom` on PATH), and agy transcripts are recast in Python, followed by the same Python redaction and extraction stages. Codex rollouts remain unsupported and are skipped with a logged reason. Transcript runtime does not select the extraction provider. See [Cursor extraction](docs/cursor-session-records.md#knowledge-extraction).
-- **Stub sessions are below the bar.** A session the summarizer folded fewer than `--min-turns` turns for (default `3`, tunable through `LOOM_EXTRACT_MIN_TURNS`) is passed over, on both the sweep and the backfill. Measured over 467 extracted sessions here, 1- and 2-turn sessions return zero candidates 44% and 50% of the time against 13% at 3–4 turns and 7% at 5+ — and they are 1371 of this machine's 1850 summarized sessions, so the default drops a full backfill from 510 round trips to 192. A session *at* the threshold is extracted, `0` disables the filter entirely, and a session whose turn count the DB doesn't carry is never treated as a stub. The exclusion is **not** recorded in `extract.state`, unlike the sweep's other skips: lowering the threshold later re-admits every session a higher one passed over.
-- **At most once**: every visited session is recorded in `~/.loom/extract.state` with its outcome (`extracted` / `skipped` / `failed`), so re-running a sweep is a no-op. Re-running one session means deleting its entry. The two reversible exclusions — below `--min-turns`, and no scope directory — are deliberately not recorded, and the scope-skip records written before that was true are retired from the ledger on read. A run that completed but scored below the extractor's coverage threshold is `extracted`, not `failed` — only a run that never produced a result is a failure.
-- **`extract.py` is not in the release tarball.** The agent resolves it from a checkout; a missing script makes each sweep a logged no-op instead of a crash loop, and `loom status` shows the resolved path.
-
-| env var                  | default                  | purpose                                     |
-| ------------------------ | ------------------------ | ------------------------------------------- |
-| `LOOM_EXTRACTORS_DIR`    | `~/code/loom/extractors` | where `extract.py` lives                    |
-| `LOOM_KNOWLEDGE_ROOT`    | `$LOOM_HOME/knowledge`   | the knowledge store to write into           |
-| `LOOM_EXTRACT_PROVIDER`  | `claude`                 | extractor LLM provider                      |
-| `LOOM_EXTRACT_MODEL`     | `sonnet`                 | extractor model                             |
-| `LOOM_EXTRACT_MIN_TURNS` | `3`                      | `--min-turns` default (`0` disables it)     |
-
-Set them before `loom install extractor`. Install persists them to `$LOOM_HOME/extract-env` and bakes them into the plist, since launchd jobs don't inherit a login shell's environment and the auto-updater re-installs the agent from its own. `loom status` prints what the agent resolves, which is the persisted value unless the invoking environment overrides it.
-
-#### Backfilling the historical backlog
-
-`loom extract --backfill` is the operator-run pass over the sessions the watermark excludes. It runs once — `--watch` is rejected — and ignores the per-sweep cap, so clearing hundreds of sessions isn't paced at four per quarter hour. It shares `~/.loom/extract.state` and the same provider/model tunables with the trigger, so neither re-extracts what the other already visited, and an interrupted run resumes where it stopped.
-
-```sh
-loom extract --backfill --dry-run                 # what a real run would do, spending nothing
-loom extract --backfill --scope loom --limit 20
-```
-
-- `--dry-run` reports the selection — how many sessions resolve to each scope, by which derivation (`via marker=…, git-remote=…`), and how many are excluded and why — and spends nothing: no LLM call, no write to the knowledge store, no ledger entry (not even the watermark, on a host where the trigger has never run).
-- `--scope` restricts the run to named scopes (repeatable, or comma-separated) so one can be judged before committing to the rest. It is matched case-insensitively, and a value with no `knowledge/truths/<scope>/` directory is rejected up front — no scope resolves to it, so the run would otherwise report "0 to extract" and exit 0, which reads exactly like an already-cleared backlog.
-- `--limit` bounds the run, stopping between sessions rather than mid-session. A negative value is rejected; `0` is the default and means unbounded. All three flags require `--backfill`, and that is judged on the flag being passed, so `--limit 0` or `--dry-run=false` handed to a sweep is an error rather than a silent no-op. `--min-turns` is not one of them — the threshold means the same thing to a sweep — but a negative value is rejected there too, since `0` is the one spelling of a disabled threshold.
-- Skips are logged but **not** recorded — none of them, where a sweep still records the agent and artifact ones. The scope skips are unrecorded on both paths, for the reason most of this backlog's are `unknown scope`: recording them would mean creating `knowledge/truths/<scope>/` later could never rescue the sessions it was created for. The backfill logs its skips one per session, unlike the sweep's aggregate — it is operator-initiated and runs in the foreground, so the report is what it is read from.
-- Progress — the selection report, one line per session as it completes, and a running count every 10 — prints to the terminal and is appended to `~/.loom/extractor.log`, so a run that spends hours of LLM time leaves its trail in the same audit log the agent writes, without a shell redirect.
-- **Safe to run while the agent sweeps**, in this specific sense: ledger writes merge under a file lock, so a backfill holding its snapshot for hours and a quarter-hour sweep holding its own don't erase each other's records; and the backfill re-reads the ledger immediately before each extraction, dropping — with a logged line, and a `skipped=` count in its final tally — any session the trigger recorded since the plan was computed. The plan's up-front counts are therefore a forecast: a run can extract fewer sessions than it announced. What is not covered is the overlap window itself — neither side records a session until it finishes, so the trigger can still start on one the backfill is mid-way through.
-
-#### Retrospecting a closed ticket
-
-`loom retrospect <namespaced-ticket-id>` pushes new memory out of completed work: it resolves every summarized session whose commits carry the ticket's `[<id>]` subject marker and runs the extractor over each, for truths and for decisions. An epic id — a project's or Root's (`_root/<id>`) — expands through tk to its exact children across every project; each session is extracted once however many of them it landed for, and files under the scope its own checkout resolves to. Root is never a scope.
-
-```sh
-loom retrospect loom/add-loom-retrospect-e222
-```
-
-- **Candidates only.** Output lands in `~/.loom/knowledge/_candidates/<type>s/<scope>/` with `session:` and `ticket:` sources filled in, and each run appends one `## [date] retrospect <ticket-id> | <scope> | N truth candidates, M decision candidates` line to the store's `log.md`, with `, K ticket candidates` appended when the run produced any. `truths/` and `decisions/` are never written — promotion stays human-gated.
-- **The ledger is bypassed on purpose.** `~/.loom/extract.state` exists to stop the *unattended* trigger double-spending, and the sweep has usually already visited a just-closed ticket's sessions; honoring it would make the command a no-op in exactly the case it exists for. Candidate filenames carry a run timestamp, so a re-run files siblings rather than overwriting.
-- **A ticket with no commits in the summary DB** is reported and exits 0. A missing `extract.py`, an extraction backend that isn't installed at the absolute path `extract.py` invokes it by, or a malformed ticket id are errors and exit non-zero — this is a foreground command, not a daemon that must not crash-loop. Sessions skipped for the sweep's own reasons (unsupported agent, unresolvable scope) are reported and don't fail the run.
 
 ### /work compliance report
 
@@ -319,9 +264,6 @@ Capture runs as the operator and follows symlinks, so the listing holds that las
           <agent-id>.subagent.json             # dispatch metadata (parent, agent type, tool use id)
   summaries.db                                 # server: normalized summary database
   summarizer.log                               # server: summarizer launchd capture
-  extract.state                                # server: extractor watermark + visited sessions
-  extract-env                                  # server: extractor tunables baked into its plist
-  extractor.log                                # server: extractor launchd capture
   knowledge/                                   # durable knowledge store (separate git repo)
   knowledge-git.log                            # knowledge-store commits that could not be recorded or pushed
 ```
@@ -599,14 +541,15 @@ rm -f ~/.local/bin/loom
 | `loom summarize [--watch]`    | Fold received sessions into `~/.loom/summaries.db`.                         |
 | `loom summarize --rebuild`    | Drop and re-fold the summary DB; the upgrade path for schema bumps.         |
 | `loom summarize --strict`     | One-shot sweep that exits non-zero when any session errored; the form a ticket `verify:` line uses. |
-| `loom extract [--watch]`      | Run `extract.py` over summarized sessions that haven't been extracted yet.  |
-| `loom retrospect <ticket-id>` | Re-extract every session whose commits closed a ticket, truths + decisions. |
 | `loom work-report`            | `/work`-run compliance metrics from the summary DB, as JSON.                |
 | `loom cost-report`            | Per-`/work`-run cost — turns, tokens, tools, time, conditions — as JSON.    |
 | `loom run-report --run <id>`  | One run's tree with parent, descendant and total metrics, as JSON.          |
 | `loom samples --host <h> --since <t> --until <t>` | A host's metric samples in `[since, until)`, as a JSON array of the lines as written. |
+| `loom relevant --for-ticket <id>` | Rank validated truths and decisions against a ticket.                   |
+| `loom knowledge write`        | Apply a JSON write plan on stdin to the knowledge store as one commit, and push it. |
+| `loom knowledge scope add <name>` | Create a project's scope directory in the knowledge store.              |
 | `loom ui`                     | Interactive dashboard (alias: `loom tui`); `--run <id>` opens a run's detail. |
-| `loom install <component>`    | Components: `server` / `remote` / `receiver` / `summarizer` / `extractor` / `shipper`. `server`/`remote` also record the machine role. |
+| `loom install <component>`    | Components: `server` / `remote` / `receiver` / `summarizer` / `shipper`. `server`/`remote` also record the machine role. |
 | `loom uninstall`              | Remove every loom launchd agent. State preserved.                           |
 | `loom status`                 | Launchctl state per component + sync health + config presence; `--json` prints the component states and sync health as one object. |
 
@@ -619,7 +562,7 @@ One object on stdout, for a program that must not parse the plain report. Times 
 | Field | Meaning |
 | ----- | ------- |
 | `role`, `role_error` | The machine role, null when none is set; `role_error` when the marker can't be read or holds no known role. |
-| `components.<name>` | Always all of `receiver`, `summarizer`, `extractor`, `shipper`, `updater`. |
+| `components.<name>` | Always all of `receiver`, `summarizer`, `shipper`, `updater`. |
 | `….installed`, `….expected` | Whether the plist exists, and whether the role expects the component (false with no role). Null when unknown. |
 | `….state` | launchd's own state (`running`, `not running`, `spawn scheduled`, …), or `not-installed`, `not-loaded`, or `unknown` when it could not be read. |
 | `….last_exit_code`, `….last_exit_signal`, `….last_exit_reason` | How the last process ended. launchd reports a signal (`Killed: 9`) or a reason (a jetsam kill) in place of a code. All null with no `error` means it has never exited, or is not loaded or not installed. |
@@ -712,13 +655,9 @@ verify: loom summarize --force --strict
 
 `ticket_verify` execs that line as a single argv with no shell, so a `| grep -c errored=0` over the log is literal text and never runs; the exit code is the only channel it reads, and the binary has to own it. Without `--strict` a sweep exits 0 whatever its `errored` count, and a bare `loom summarize` criterion would record `pass` on any corpus. `--strict` makes the one-shot sweep exit non-zero when any session errored; it is refused together with `--watch`, which has no exit to report.
 
-The flag was chosen over a `./scripts/verify-sweep.sh` wrapper: the wrapper would need a shell to grep the count out of the log, plus one more entry in the host's `verify_allow`, and with `bash` already listed on this host the narrowing buys nothing. Listing `loom` itself in the machine-local `verify_allow` in `~/.ticket/config.yaml` grants more than a sweep — `loom extract` spawns an agent, and the sweep writes `~/.loom/summaries.db` — but the DB is a disposable derived artifact rebuilt from `received/`, the list is already shell-wide through `bash`, and this is an attended single-user host, so neither adds reach a verify line does not already have. A machine wanting the narrower list drops `bash` and keeps `loom`, accepting `loom extract` as reachable, or replaces `loom` with a `./scripts/…` entry.
+The flag was chosen over a `./scripts/verify-sweep.sh` wrapper: the wrapper would need a shell to grep the count out of the log, plus one more entry in the host's `verify_allow`, and with `bash` already listed on this host the narrowing buys nothing. Listing `loom` itself in the machine-local `verify_allow` in `~/.ticket/config.yaml` grants more than a sweep — `loom knowledge write` commits to the knowledge store, and the sweep writes `~/.loom/summaries.db` — but the DB is a disposable derived artifact rebuilt from `received/`, the list is already shell-wide through `bash`, and this is an attended single-user host, so neither adds reach a verify line does not already have. A machine wanting the narrower list drops `bash` and keeps `loom`, accepting every loom command as reachable, or replaces `loom` with a `./scripts/…` entry.
 
 A full forced sweep is ~36s on this host today (3204 sessions), inside tk's default 120s `verify_timeout`; raise loom's per-project `verify_timeout` in `~/.ticket/config.yaml` when the corpus outgrows it.
-
-### Verifying the extractor tests from a ticket
-
-A criterion checked by the extractor suite is written `verify: make test-extractors` (offline); one that needs the strict-YAML test is written `verify: make test-extractors-yaml`, which fetches PyYAML through `uv run --with`. `make` is in `verify_allow`, so `python3` and `uv` stay unlisted.
 
 ---
 

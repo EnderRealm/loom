@@ -20,12 +20,12 @@ import (
 	"time"
 
 	"loom/internal/config"
-	"loom/internal/extract"
 	"loom/internal/parse/agyparse"
 	"loom/internal/parse/claudeparse"
 	"loom/internal/parse/codexparse"
 	"loom/internal/parse/cursorparse"
 	"loom/internal/parse/summary"
+	"loom/internal/scope"
 	"loom/internal/summaries"
 	"loom/internal/synthesis"
 )
@@ -163,7 +163,7 @@ func rebuildProjectState(ctx context.Context, st *summaries.Store, window time.D
 	if window <= 0 || ctx.Err() != nil {
 		return
 	}
-	scopes, err := extract.Scopes()
+	scopes, err := scope.List()
 	if err != nil {
 		log.Printf("project state: knowledge scopes: %v — previous rows kept", err)
 		return

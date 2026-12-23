@@ -105,11 +105,11 @@ func TestKnowledgeWriteAppliesAPlan(t *testing.T) {
 	storeGit(t, root, "commit", "-m", "seed candidate")
 
 	plan, err := json.Marshal(writePlan{
-		Message: "extract abc | loom | 1 truth candidate(s)",
+		Message: "add truth loom/two",
 		Changes: []change{
 			{Op: opWrite, Path: filepath.Join(root, "truths", "loom", "two.md"), Body: "two\n"},
 			{Op: opRename, From: candidate, To: archived, Droppable: true},
-			{Op: opAppend, Path: filepath.Join(root, "log.md"), Text: "\n## [2026-08-23] extract abc | loom | 1 truth candidate(s)\n"},
+			{Op: opAppend, Path: filepath.Join(root, "log.md"), Text: "\n## [2026-08-23] add truth loom/two\n"},
 		},
 	})
 	if err != nil {
@@ -123,7 +123,7 @@ func TestKnowledgeWriteAppliesAPlan(t *testing.T) {
 	if warn := parseWriteResult(t, out).Warn; warn != "" {
 		t.Errorf("warn = %q, want an empty warning", warn)
 	}
-	if subject := storeGit(t, root, "log", "-1", "--format=%s"); subject != "extract abc | loom | 1 truth candidate(s)" {
+	if subject := storeGit(t, root, "log", "-1", "--format=%s"); subject != "add truth loom/two" {
 		t.Errorf("commit subject = %q", subject)
 	}
 	names := storeGit(t, root, "show", "--name-status", "--no-renames", "--format=", "HEAD")
@@ -296,9 +296,9 @@ func runScopeAdd(t *testing.T, names ...string) (string, error) {
 	return out.String(), err
 }
 
-// TestKnowledgeScopeAddCreatesTheScope: extraction is gated on truths/<name>/
-// existing, so the command's whole job is that directory — committed, since a
-// directory git does not track is one the next clone does not have.
+// TestKnowledgeScopeAddCreatesTheScope: a scope is truths/<name>/ existing, so
+// the command's whole job is that directory — committed, since a directory git
+// does not track is one the next clone does not have.
 func TestKnowledgeScopeAddCreatesTheScope(t *testing.T) {
 	root := seedStore(t)
 
@@ -551,7 +551,7 @@ func judgeCalls(t *testing.T, log string) []string {
 	return strings.Split(strings.TrimSpace(string(b)), "\n")
 }
 
-// writeTruthCandidate files one truth candidate the way extract.py shapes it.
+// writeTruthCandidate files one truth candidate in the shape the store holds.
 func writeTruthCandidate(t *testing.T, root, scope, file, id, title, claim, session string) string {
 	t.Helper()
 	rel := filepath.Join("_candidates", "truths", scope, file)
@@ -678,7 +678,7 @@ func snapshotTree(t *testing.T, root string) map[string]string {
 }
 
 // TestKnowledgeDupesSameIDNeedsNoJudge: files under one id once the run stamp
-// is removed are one cluster, however differently each extraction worded the
+// is removed are one cluster, however differently each one worded the
 // claim, and no judge is consulted for them.
 func TestKnowledgeDupesSameIDNeedsNoJudge(t *testing.T) {
 	root := t.TempDir()

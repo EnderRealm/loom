@@ -1,10 +1,10 @@
-// Package friction ranks the harness-friction rows the summarizer stored —
-// the hook asks and denies, refused permissions, tool errors and user
-// interrupts a session's transcript carried — by signature. It is a counter
-// and a ranked view: nothing here has a threshold, triggers extraction or
-// calls a model. Every threshold is a guess until a baseline exists, so the
-// view is pulled by a human. The kinds and the signature normalization the
-// parsers apply live in internal/parse/friction.
+// Package friction ranks the harness-friction rows the summarizer stored — the
+// hook asks and denies, refused permissions, tool errors and user interrupts a
+// session's transcript carried — by signature. It is a counter and a ranked
+// view: nothing here has a threshold or calls a model. Every threshold is a
+// guess until a baseline exists, so the view is pulled by a human. The kinds
+// and the signature normalization the parsers apply live in
+// internal/parse/friction.
 package friction
 
 import (

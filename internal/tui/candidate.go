@@ -72,13 +72,13 @@ func promoteCandidate(a Artifact) (dest string, commit store.Commit, leftover st
 		return "", nil, "", fmt.Errorf("not a candidate")
 	}
 	// The validated tree derives scope from the directory and never reads the
-	// declaration again, so promoting past the extractor's scope_mismatch verdict
-	// would bury a file whose scope: disagrees with where it lives.
+	// declaration again, so promoting past a scope_mismatch verdict would bury
+	// a file whose scope: disagrees with where it lives.
 	if declared, ok := unresolvedScopeMismatch(a.Body, a.Scope); ok {
 		return "", nil, "", fmt.Errorf("scope %q disagrees with directory %s — onboard it and move the file, or correct scope: (e)",
 			logField(declared, logFieldScopeMax), a.Scope)
 	}
-	// The id is extractor-written frontmatter, so the stem it yields is refused
+	// The id is untrusted frontmatter, so the stem it yields is refused
 	// rather than sanitized unless it is already one inert path segment.
 	// Sanitizing would name the file for something other than the id it
 	// carries, and could fold two distinct forged ids onto one stem; refusing
@@ -337,16 +337,16 @@ func scopeRelated(entry, from string) string {
 }
 
 // rejectCandidate moves a candidate into the _rejected/ archive, preserving its
-// contents and timestamped filename for extractor tuning, and commits the
-// archive together with the log.md entry that records the decision — the
-// archive is the store's only corpus of what the extractor got wrong, so it
-// belongs in history rather than in untracked working-tree state. The record is
-// still the log.md entry alone and stays independent of the archive, which is
-// passed as droppable: a store that gitignores the archive gets its record
-// anyway. The commit is deferred like promote's: the archive move has landed
-// when it returns, and the returned Commit performs the record and yields the
-// reason it did not land or was not published. Returns the destination path and
-// that Commit, which is nil only alongside an error.
+// contents and timestamped filename and commits the archive together with the
+// log.md entry that records the decision — the archive is the store's only
+// corpus of what was judged wrong, so it belongs in history rather than in
+// untracked working-tree state. The record is still the log.md entry alone and
+// stays independent of the archive, which is passed as droppable: a store that
+// gitignores the archive gets its record anyway. The commit is deferred like
+// promote's: the archive move has landed when it returns, and the returned
+// Commit performs the record and yields the reason it did not land or was not
+// published. Returns the destination path and that Commit, which is nil only
+// alongside an error.
 func rejectCandidate(a Artifact) (string, store.Commit, error) {
 	plural := pluralType(a.Type)
 	if plural == "" {
@@ -363,15 +363,13 @@ func rejectCandidate(a Artifact) (string, store.Commit, error) {
 	// The source stays in the pathspec — its removal is a real change to the
 	// candidates tree — and the store drops it when it was never tracked. The
 	// archive is declared droppable: an ignored one leaves the pathspec instead
-	// of sinking the record, which is what keeps the decision independent of the
-	// archive's storage policy.
-	// The pathspec is file-granular, so a log.md entry nobody has committed is
-	// absorbed into this commit. Every writer of that file commits its own entry
-	// now, so what is left pending is an entry whose commit failed — the
-	// extractor's, appendRetrospectLog's — which this then carries. Accepted: the
-	// decision record and the extractor share one append-only file, and keeping
-	// the decision in log.md rather than in the archived file is what makes it
-	// durable.
+	// of sinking the record, which is what keeps the decision independent of
+	// the archive's storage policy. The pathspec is file-granular, so a log.md
+	// entry nobody has committed is absorbed into this commit. Every writer of
+	// that file commits its own entry now, so what is left pending is an entry
+	// whose commit failed, which this then carries. Accepted: every writer
+	// shares one append-only file, and keeping the decision in log.md rather
+	// than in the archived file is what makes it durable.
 	logPath := filepath.Join(root, "log.md")
 	archived := false
 	commit, err := store.ApplyDeferred(root, gestureMessage("reject", a), func(tx *store.Tx) error {
@@ -431,15 +429,14 @@ const (
 var logFieldBaseMax = store.MessageMax - logEntryFixedRunes - logFieldIDMax - logFieldScopeMax - logFieldTypeMax
 
 // logFieldDisallowed matches every rune outside the store's own name grammar
-// (SCHEMA.md § "Scope = project"; ticketIDPattern in
-// internal/extract/retrospect.go), which every legitimate id, scope, type and
+// (SCHEMA.md § "Scope = project"), which every legitimate id, scope, type and
 // candidate filename already satisfies.
 var logFieldDisallowed = regexp.MustCompile(`[^A-Za-z0-9._-]`)
 
 // logFieldRunes allow-lists one interpolated field of a log.md entry. An
 // allow-list because log.md is rendered markdown — the store is also an Obsidian
 // vault — and a denylist of markdown and HTML constructs never closes: one
-// unterminated HTML comment from an extractor-written id hides every entry below
+// unterminated HTML comment from a frontmatter id hides every entry below
 // it, and an injected " | " misstates the entry's own field boundaries.
 // Disallowed runes become "?" rather than vanishing, so a rewritten field still
 // reads as an honest record of an odd value instead of a well-formed one.
@@ -471,10 +468,10 @@ func logFieldTail(s string, max int) string {
 
 // rejectLogEntry renders the reject decision in the store's log.md convention:
 // one "## [YYYY-MM-DD] <verb> <subject> | <scope> | <summary>" entry per event.
-// The basename is load-bearing — re-runs of the extractor emit siblings sharing
-// one id, so id and scope alone don't say which candidate was rejected. Fields
-// are sanitized and bounded before composition; store.SanitizeRecord then
-// backstops the composed line, as it does the commit subject.
+// The basename is load-bearing — candidates can be siblings sharing one id, so
+// id and scope alone don't say which candidate was rejected. Fields are
+// sanitized and bounded before composition; store.SanitizeRecord then backstops
+// the composed line, as it does the commit subject.
 func rejectLogEntry(a Artifact) string {
 	entry := fmt.Sprintf(rejectLogFormat,
 		time.Now().Format("2006-01-02"),
@@ -506,13 +503,12 @@ func frontmatterEnd(lines []string) int {
 	return -1
 }
 
-// unresolvedScopeMismatch reports a candidate that still carries the
-// extractor's scope_mismatch verdict while its top-level scope: — last one
-// wins, one pair of surrounding quotes stripped — disagrees with dir, the
-// directory-derived scope. A missing scope: counts as disagreeing, since
-// agreement cannot be shown. Returns the declared value. A candidate whose
-// scope: has been corrected to dir is resolved: the stale key is dropped at
-// promotion.
+// unresolvedScopeMismatch reports a candidate that still carries a
+// scope_mismatch verdict while its top-level scope: — last one wins, one pair
+// of surrounding quotes stripped — disagrees with dir, the directory-derived
+// scope. A missing scope: counts as disagreeing, since agreement cannot be
+// shown. Returns the declared value. A candidate whose scope: has been
+// corrected to dir is resolved: the stale key is dropped at promotion.
 func unresolvedScopeMismatch(body, dir string) (string, bool) {
 	lines := strings.Split(body, "\n")
 	end := frontmatterEnd(lines)
@@ -543,7 +539,7 @@ func unresolvedScopeMismatch(body, dir string) (string, bool) {
 // status→validated (deduped — candidates written before inject_frontmatter
 // replaced keys carry a duplicate status line),
 // verified_at bumped to today, extracted_at/extracted_by dropped, and
-// scope_mismatch dropped — the extractor's routing verdict for the review gate,
+// scope_mismatch dropped — a routing verdict for the review gate,
 // not artifact content. The body and indented sub-fields (evidence/sources
 // children) pass through untouched.
 func promoteFrontmatter(body string) string {

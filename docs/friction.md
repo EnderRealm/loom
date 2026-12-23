@@ -2,12 +2,10 @@
 
 A friction row is one moment the harness got in the way of a session: a hook
 asked or refused, a permission was denied, a tool call came back as an error,
-or the user cut the turn short. The rows exist because this is the one class
-of finding knowledge extraction structurally cannot see — extraction skips
-sessions whose repo has no `truths/<scope>/`, the fix for a signature usually
-lives in a repo other than the one the session stood in, and the question is
-arithmetic ("how often, what shape") rather than something to mine a
-transcript for. So the summarizer counts, and a human reads the count.
+or the user cut the turn short. The fix for a signature usually lives in a
+repo other than the one the session stood in, and the question is arithmetic
+("how often, what shape") rather than something to read a transcript for. So
+the summarizer counts, and a human reads the count.
 
 ## What is stored
 
@@ -76,7 +74,6 @@ timestamp, as on the reports) drops events before that time.
 
 ## Nothing is automatic
 
-There is no threshold, nothing triggers extraction, and nothing calls a
-model. Every threshold picked today would be a guess against a baseline
-that does not exist; the view is meant to be read for a couple of weeks
-first.
+There is no threshold, and nothing calls a model. Every threshold picked
+today would be a guess against a baseline that does not exist; the view is
+meant to be read for a couple of weeks first.

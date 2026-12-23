@@ -12,9 +12,8 @@ import (
 	"github.com/spf13/cobra"
 
 	"loom/internal/config"
-	"loom/internal/extract"
 	"loom/internal/launchd"
-	"loom/internal/parse/summary"
+	"loom/internal/scope"
 	"loom/internal/updater"
 	"loom/internal/version"
 	"loom/transport/receiver"
@@ -51,26 +50,6 @@ var statusCmd = &cobra.Command{
 				r.interval = "n/a (HTTP server)"
 			case summarizerLabel:
 				r.interval = fmt.Sprintf("%s (sweep ticker)", summarizerInterval)
-			case extract.AgentLabel:
-				// The extractor shells out to extract.py from a loom checkout, which
-				// the release tarball doesn't carry; surface whether it resolves so a
-				// silently no-op agent is visible here and not only in its log. The
-				// settings are the agent's own resolution (persisted tunables, then
-				// defaults) rather than whatever this shell happens to export.
-				es := extract.CurrentSettings()
-				scriptNote := "script    = " + filepath.Join(es.ExtractorsDir, "extract.py")
-				if script, err := extract.ScriptPath(); err == nil {
-					scriptNote = "script    = " + script
-				} else {
-					scriptNote += " (MISSING — set LOOM_EXTRACTORS_DIR)"
-				}
-				r.interval = fmt.Sprintf("%s (sweep ticker)", extract.DefaultInterval)
-				r.notes = []string{
-					scriptNote,
-					fmt.Sprintf("model     = %s:%s", es.Provider, es.Model),
-					fmt.Sprintf("min-turns = %d", es.MinTurns),
-					"knowledge = " + es.KnowledgeRoot,
-				}
 			case shipper.AgentLabel:
 				r.interval = shipperInterval
 			case updater.AgentLabel:
@@ -78,11 +57,6 @@ var statusCmd = &cobra.Command{
 			}
 			printAgent(r)
 		}
-		// Extraction is gated on truths/<scope>/ existing, and a project with no
-		// directory accumulates nothing while its skipped sessions are visible
-		// only in the extractor's log — which is what makes non-use of the
-		// knowledge layer read as a decline rather than as an onboarding
-		// default nobody chose. See docs/knowledge-scopes.md.
 		printScopes()
 		// Sync health is shipper-specific notify state; only meaningful on
 		// machines that actually run the shipper.
@@ -128,14 +102,13 @@ func printBinaryStatus(w io.Writer, path string, now time.Time) {
 }
 
 // printScopes reports which knowledge scopes this host's sessions resolve to
-// and which of them the store has no directory for. The pending scopes are the
-// point: they are the sessions the sweep declines and the one exclusion an
-// operator reverses, so they carry their counts and the command that fixes them.
-// A scope more than one remote resolves to is named with those remotes: two
-// repos sharing a basename merge their truths silently otherwise.
+// and which of them the store has no directory for, with the command that
+// creates one. A project without one has no project_state row. A scope more than
+// one remote resolves to is named with those remotes: two repos sharing a
+// basename share its namespace silently otherwise. See docs/knowledge-scopes.md.
 func printScopes() {
 	fmt.Println("=== knowledge scopes ===")
-	rep, err := extract.ScopeStatus()
+	rep, err := scope.Status()
 	if err != nil {
 		// The header stands so the section's absence isn't read as a machine
 		// with no scopes, which is a different state.
@@ -146,21 +119,18 @@ func printScopes() {
 	printScopeReport(os.Stdout, rep)
 }
 
-func printScopeReport(w io.Writer, rep extract.ScopeReport) {
-	// The reference tree, not the store root the extractor section prints as
-	// `knowledge`: one operator reads both, so each says which it is.
+func printScopeReport(w io.Writer, rep scope.Report) {
 	fmt.Fprintf(w, "  truths = %s\n", rep.TruthsDir)
 	if !rep.TruthsDirExists {
-		// No reference tree at all, so every scope below would be pending and
-		// nothing on this machine is extracted yet.
-		fmt.Fprintln(w, "  no scope directories here — nothing on this machine extracts")
+		// No tree at all, so every scope below would be pending.
+		fmt.Fprintln(w, "  no scope directories here — no project state is kept on this machine")
 		fmt.Fprintln(w)
 		return
 	}
-	fmt.Fprintf(w, "  eligible sessions = %d (%s, min-turns=%d)\n", rep.Eligible, summary.AgentClaude, rep.MinTurns)
+	fmt.Fprintf(w, "  sessions = %d (%s, min-turns=%d)\n", rep.Sessions, scope.CountedAgent, scope.MinTurns)
 
 	var onboarded, pending []string
-	skipped := 0
+	unscoped := 0
 	for _, sc := range rep.Scopes {
 		entry := fmt.Sprintf("%s=%d", sc.Name, sc.Sessions)
 		if sc.Onboarded {
@@ -168,19 +138,17 @@ func printScopeReport(w io.Writer, rep extract.ScopeReport) {
 			continue
 		}
 		pending = append(pending, entry)
-		skipped += sc.Sessions
+		unscoped += sc.Sessions
 	}
 	if len(onboarded) > 0 {
 		fmt.Fprintf(w, "  onboarded: %s\n", strings.Join(onboarded, ", "))
 	}
 	if len(pending) > 0 {
-		fmt.Fprintf(w, "  not onboarded — %d sessions skipped for want of a scope directory:\n", skipped)
+		fmt.Fprintf(w, "  not onboarded — %d sessions in projects with no scope directory:\n", unscoped)
 		fmt.Fprintf(w, "    %s\n", strings.Join(pending, ", "))
-		fmt.Fprintf(w, "    onboard with: %s\n", extract.ScopeAddCommand)
+		fmt.Fprintf(w, "    onboard with: %s\n", scope.AddCommand)
 	}
 	if len(rep.Collisions) > 0 {
-		// Before the unresolved line: a collision is a scope the store is (or is
-		// about to be) filing into, where unresolved is what it never sees.
 		fmt.Fprintf(w, "  colliding — %d scope(s) filed under more than one remote:\n", len(rep.Collisions))
 		for _, c := range rep.Collisions {
 			fmt.Fprintf(w, "    %s: %s\n", c.Name, c.EchoRemotes())
@@ -198,9 +166,8 @@ type agentReport struct {
 	label    string
 	logPath  string
 	interval string
-	notes    []string // optional extra lines, e.g. resolved external dependencies
-	role     string   // machine role, for the not-installed marker
-	expected bool     // whether a set role expects the component installed
+	role     string // machine role, for the not-installed marker
+	expected bool   // whether a set role expects the component installed
 }
 
 // agentReports returns every component status reports on, in display order,
@@ -219,7 +186,6 @@ func agentReports(role string) []agentReport {
 	reports := []agentReport{
 		{name: "receiver", label: receiver.AgentLabel, logPath: filepath.Join(config.Home(), "receiver.log")},
 		{name: "summarizer", label: summarizerLabel, logPath: filepath.Join(config.Home(), "summarizer.log")},
-		{name: "extractor", label: extract.AgentLabel, logPath: extract.LogPath()},
 		{name: "shipper", label: shipper.AgentLabel, logPath: filepath.Join(config.TransportDir(), "shipper.log")},
 		{name: "updater", label: updater.AgentLabel, logPath: updater.LogPath()},
 	}
@@ -301,9 +267,6 @@ func printAgent(r agentReport) {
 	}
 	if r.interval != "" {
 		fmt.Printf("  interval = %s\n", r.interval)
-	}
-	for _, n := range r.notes {
-		fmt.Printf("  %s\n", n)
 	}
 	if mtime, ok := fileMtime(r.logPath); ok {
 		ago := time.Since(mtime).Round(time.Second)

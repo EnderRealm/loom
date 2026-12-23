@@ -50,10 +50,10 @@ reason: each would otherwise read as a fact about the projects.
 
 ## The project set
 
-Every knowledge scope: each directory under `truths/` in the store the
-extractor is configured with (`LOOM_KNOWLEDGE_ROOT`), skipping names that are
+Every knowledge scope: each directory under `truths/` in the knowledge store
+(`LOOM_KNOWLEDGE_ROOT`, else `$LOOM_HOME/knowledge`), skipping names that are
 not scope names — `_`-prefixed entries and files such as `_schema.md`
-(`extract.Scopes`). A scope is matched to tk by namespace name, so a scope whose
+(`scope.List`). A scope is matched to tk by namespace name, so a scope whose
 tk namespace is spelled differently counts no tickets.
 
 Attribution is `synthesis-input`'s:

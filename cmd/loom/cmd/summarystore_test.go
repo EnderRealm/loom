@@ -8,11 +8,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
-
-	"loom/internal/summaries"
 )
 
 // TestLoomProcess is the child runLoom re-executes: the real Execute, so the
@@ -27,7 +24,7 @@ func TestLoomProcess(t *testing.T) {
 }
 
 // runLoom runs `loom <args>` in a child process under an isolated LOOM_HOME
-// and returns its stdout, stderr and exit code. The knowledge, extractor and
+// and returns its stdout, stderr and exit code. The knowledge and
 // tk roots are moved off the developer's too, so a regressed guard lands on
 // empty trees rather than on real state.
 func runLoom(t *testing.T, home string, args ...string) (string, string, int) {
@@ -46,7 +43,6 @@ func runLoomEnv(t *testing.T, home string, env []string, args ...string) (string
 		"LOOM_TEST_PROCESS=1",
 		"LOOM_HOME="+home,
 		"LOOM_KNOWLEDGE_ROOT="+filepath.Join(t.TempDir(), "knowledge"),
-		"LOOM_EXTRACTORS_DIR="+filepath.Join(t.TempDir(), "absent"),
 		"TK_STORE_ROOT="+t.TempDir(),
 		"HOME="+t.TempDir(),
 	)
@@ -85,34 +81,5 @@ func TestUIRequiresSummaryStore(t *testing.T) {
 	// land before the program draws anything.
 	if stdout != "" {
 		t.Fatalf("stdout = %q, want nothing written before the refusal", stdout)
-	}
-}
-
-func TestRetrospectRequiresSummaryStore(t *testing.T) {
-	home := t.TempDir()
-	_, stderr, code := runLoom(t, home, "retrospect", "loom/some-ticket-0001")
-	if code == 0 {
-		t.Fatal("loom retrospect exited 0 with no summaries.db")
-	}
-	if want := missingStoreMessage(home); stderr != want {
-		t.Fatalf("stderr = %q, want exactly %q", stderr, want)
-	}
-
-	// With the DB present the guard stands aside: the run goes on to the next
-	// precondition, the extractor script this environment withholds.
-	st, err := summaries.Open(filepath.Join(home, "summaries.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	st.Close()
-	_, stderr, code = runLoom(t, home, "retrospect", "loom/some-ticket-0001")
-	if code == 0 {
-		t.Fatal("loom retrospect exited 0 without an extractor script")
-	}
-	if strings.Contains(stderr, "summaries.db not found") {
-		t.Fatalf("stderr = %q, refused a store that is present", stderr)
-	}
-	if !strings.Contains(stderr, "not found — point LOOM_EXTRACTORS_DIR at a loom checkout") {
-		t.Fatalf("stderr = %q, want the extractor-script refusal that follows the guard", stderr)
 	}
 }

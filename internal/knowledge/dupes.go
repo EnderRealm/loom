@@ -18,10 +18,10 @@ const (
 	DupesThresholdStep = 0.05
 )
 
-// runSuffix is the `--<YYYYMMDD-HHMMSS>` stamp extract.py appends to a
-// candidate's filename so a re-extraction files a sibling rather than
-// overwriting. Stripped from the id as well as the filename, so a frontmatter
-// id that carries the stamp keys the same as one that does not.
+// runSuffix is the `--<YYYYMMDD-HHMMSS>` stamp a candidate's filename carries,
+// so candidates written under one id are siblings rather than overwrites.
+// Stripped from the id as well as the filename, so a frontmatter id that
+// carries the stamp keys the same as one that does not.
 var runSuffix = regexp.MustCompile(`--\d{8}-\d{6}$`)
 
 // DupeKey is the identity same-id grouping uses: the candidate's id with any
@@ -115,7 +115,7 @@ type dupeEdge struct {
 }
 
 // nodeScore is the highest Jaccard between any file of one node and any file of
-// the other: re-extractions of one id word its claim differently, and any one
+// the other: siblings of one id word its claim differently, and any one
 // wording overlapping is enough to propose the pair.
 func nodeScore(a, b []map[string]bool) float64 {
 	best := 0.0

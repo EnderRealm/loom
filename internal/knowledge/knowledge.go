@@ -84,8 +84,7 @@ func (a Artifact) AgeBasis() time.Time {
 const UniversalScope = "universal"
 
 // Root returns the durable knowledge store path, honoring
-// LOOM_KNOWLEDGE_ROOT for parity with the extractors. Defaults to
-// $LOOM_HOME/knowledge.
+// LOOM_KNOWLEDGE_ROOT. Defaults to $LOOM_HOME/knowledge.
 func Root() string {
 	if v := os.Getenv("LOOM_KNOWLEDGE_ROOT"); v != "" {
 		return v
@@ -113,7 +112,8 @@ func Load() ([]Artifact, error) {
 		out = append(out, more...)
 	}
 
-	// Candidates: _candidates/<type>s/<scope>/*.md (skip _rejected/)
+	// Candidates: _candidates/<type>s/<scope>/*.md. The archives beside the
+	// types — _rejected/, _filed/, _archived/ — are not read.
 	for _, t := range []string{"truths", "decisions", "tickets"} {
 		base := filepath.Join(root, "_candidates", t)
 		more, err := walkArtifacts(base, t, "candidate")
@@ -274,7 +274,7 @@ const sourceDateLayout = "2006-01-02"
 // carries no date at all (a `<YYYY-MM-DD>` placeholder); the artifact then
 // falls back to its file mtime.
 //
-// A leading date is read even when text follows it: the extractor emits a
+// A leading date is read even when text follows it: a candidate carries a
 // range (`2026-03-19 to 2026-03-22`, `2026-03-09/2026-03-10`) for a session
 // spanning several days, and the start of the range is when the fact was
 // first noticed. The whole-value attempt cannot yield a different answer than

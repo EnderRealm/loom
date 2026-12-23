@@ -27,22 +27,12 @@ go.work.sum
 # env file
 .env
 
-# Extractor test results (generated data, not source)
-extractors/results/
-extractors/results-raw/
-extractors/results-summarizer/
-extractors/results-twostage/
+# Python bytecode from scripts/
 __pycache__/
 
-# Obsidian vault: per-user / churny state
-knowledge/.obsidian/workspace.json
-knowledge/.obsidian/workspace-mobile.json
-knowledge/.obsidian/cache
-knowledge/.obsidian/plugins/*/data.json
-knowledge/.trash/
-
-# Raw session transcripts (contain local paths, session URLs, internal data)
-extractors/eval-data/*.jsonl
+# Untracked transcripts and results left in older checkouts by the removed
+# extractor; they can hold credentials and private session content.
+/extractors/
 
 # macOS
 .DS_Store

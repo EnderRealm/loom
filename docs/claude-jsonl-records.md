@@ -4,7 +4,7 @@ Ground-truth catalog of the record shapes that appear in Claude Code session tra
 (`~/.claude/projects/<sanitized-cwd>/<session-uuid>.jsonl`).
 
 Each line is a single JSON object. Records are discriminated by a top-level `type` field.
-This catalog is the reference any downstream parser, router, or extractor in loom should
+This catalog is the reference any downstream parser or router in loom should
 validate against.
 
 Enumerated against every `.jsonl` file under `~/.claude/projects/` on this host (tens of

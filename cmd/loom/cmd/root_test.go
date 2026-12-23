@@ -15,17 +15,9 @@ const usageHeader = "Usage:"
 // with no usage block and no cobra "Error:" copy.
 func TestRuntimeFailurePrintsErrorOnce(t *testing.T) {
 	home := t.TempDir()
-	// Present, so retrospect gets past its store guard to the extractor-script
-	// refusal this environment provokes.
-	st, err := summaries.Open(filepath.Join(home, "summaries.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	st.Close()
-
 	// A store recorded at schema 3, below the commits table's version 4.
 	outdated := filepath.Join(t.TempDir(), "summaries.db")
-	st, err = summaries.Open(outdated)
+	st, err := summaries.Open(outdated)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,7 +32,6 @@ func TestRuntimeFailurePrintsErrorOnce(t *testing.T) {
 		want string
 	}{
 		{"relevant without --for-ticket", []string{"relevant"}, "--for-ticket is required"},
-		{"retrospect without an extractor", []string{"retrospect", "loom/some-ticket-0001"}, "not found — point LOOM_EXTRACTORS_DIR at a loom checkout"},
 		{"summarize against an outdated db", []string{"summarize", "--db", outdated, "--received", t.TempDir()}, "summary db schema is outdated: on disk 3"},
 	}
 	for _, tc := range cases {
@@ -79,9 +70,12 @@ func TestMalformedInvocationPrintsUsage(t *testing.T) {
 		usage string
 	}{
 		{"unknown flag", []string{"relevant", "--bogus"}, "unknown flag: --bogus", "loom relevant --for-ticket <namespaced-id> [flags]"},
-		{"wrong arg count", []string{"retrospect"}, "accepts 1 arg(s), received 0", "loom retrospect <namespaced-ticket-id> [flags]"},
+		{"wrong arg count", []string{"install"}, "accepts 1 arg(s), received 0", "loom install <component> [flags]"},
 		{"missing required flag", []string{"tool-output"}, `required flag(s) "match", "since", "until" not set`, "loom tool-output [flags]"},
 		{"unknown command", []string{"bogus"}, `unknown command "bogus" for "loom"`, "loom [command]"},
+		{"retired extract", []string{"extract"}, `unknown command "extract" for "loom"`, "loom [command]"},
+		{"retired retrospect", []string{"retrospect", "loom/some-ticket-0001"}, `unknown command "retrospect" for "loom"`, "loom [command]"},
+		{"retired extractor component", []string{"install", "extractor"}, `invalid argument "extractor" for "loom install"`, "loom install <component> [flags]"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

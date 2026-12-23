@@ -7,7 +7,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"loom/internal/extract"
 	"loom/internal/launchd"
 	"loom/internal/updater"
 	"loom/transport/receiver"
@@ -22,7 +21,9 @@ var uninstallCmd = &cobra.Command{
 		if uninstallSystemFlag {
 			return uninstallSystem()
 		}
-		labels := []string{shipper.AgentLabel, receiver.AgentLabel, summarizerLabel, extract.AgentLabel, updater.AgentLabel}
+		// The updater removes the retired extractor job itself; this covers a
+		// machine that runs no updater.
+		labels := []string{shipper.AgentLabel, receiver.AgentLabel, summarizerLabel, updater.ExtractorLabel, updater.AgentLabel}
 		for _, label := range labels {
 			plistPath, _ := launchd.PlistPath(label)
 			if plistPath != "" {

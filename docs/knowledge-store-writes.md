@@ -5,8 +5,8 @@ point commits what it wrote and pushes the commit. Committing is a property of
 the entry point, not of the caller: a new writer carries no git code and cannot
 forget one.
 
-The store is its own git repo, and its history is the audit trail of what the
-extractor produced and what a human then decided about it. A writer that leaves
+The store is its own git repo, and its history is the audit trail of what was
+proposed and what a human then decided about it. A writer that leaves
 its files as working-tree state pushes the store further from that history — the
 state that put ~550 uncommitted candidates in the live store.
 
@@ -46,9 +46,8 @@ with `message` as its subject, and pushes that commit to the branch's upstream.
   that did not change (`$EDITOR` quit without saving) is not a failed record.
 
 The push is the gesture's, immediately after its commit, because the store's
-history is the only copy of a human's promote and reject decisions — candidates
-are recoverable by re-extraction, decisions are not — so the window between a
-commit and its publication is the store's real exposure. A failed push never
+history is the only copy of a human's promote and reject decisions, so the
+window between a commit and its publication is the store's real exposure. A failed push never
 rolls the commit back: the local record is correct and complete, and the next
 unit of work's push is this one's retry, so there is no retry machinery. That
 holds for a transient failure. A push rejected as non-fast-forward — the
@@ -58,17 +57,15 @@ pulls or rebases; nothing here pulls on their behalf. A store with no remote, no
 upstream for the branch, or a detached HEAD degrades with a stated reason rather
 than an error, the way a store that is not a repo does. Every git call is bounded
 on its own, and a unit of work is the sum of the several it makes — that bound is
-what keeps an unattended sweep from wedging on a child blocked with nobody there
+what keeps an unattended writer from wedging on a child blocked with nobody there
 to answer it. The TUI's gestures stay responsive for a different reason: their
 commit runs off the update loop as a `tea.Cmd`, so the sum is never paid on a
 frame.
 
 `Apply` writes the store at `knowledge.Root()`. `ApplyIn(root, message, fn)` is
-the same against a named root, for the caller that resolves the store some other
-way — `internal/extract` takes it from the extractor's persisted tunables, which
-may name a store the process environment does not. The root travels with the
-unit of work, so the containment check, the writes and the commit are all held
-against the same store.
+the same against a named root, for the caller that has already resolved it. The
+root travels with the unit of work, so the containment check, the writes and the
+commit are all held against the same store.
 
 `ApplyDeferred(root, message, fn)` is `ApplyIn` with the commit handed back
 rather than run: the writes have landed when it returns, and the record does not
@@ -146,124 +143,26 @@ log.
 
 Call `store.Apply` — or `store.ApplyIn` when you resolve the store root
 yourself. That is the whole of it: see `commitEdit` in
-`internal/tui/knowledge.go` and `appendRetrospectLog` in
-`internal/extract/retrospect.go`, neither of which contains any git.
+`internal/tui/knowledge.go`, which contains no git.
 
 `ApplyDeferred` is not a third option to weigh. It is for a writer that cannot
 block where the commit runs — the TUI's gestures, whose commit would otherwise
 freeze a frame — and it moves the record's timing onto that writer, which is a
 way to lose the record rather than a convenience.
 
-## Adding a writer in Python
+## Adding a writer in another language
 
-`extractors/knowledge_store.py` is a thin client over `loom knowledge write`. It
-builds the plan and hands it to the binary; it contains no git at all.
-
-```python
-from knowledge_store import apply_changes, write_change
-
-reason = apply_changes("build-wiki index.md", [write_change(path, body)])
-if reason:
-    print(f"knowledge store not committed: {reason}", file=sys.stderr)
-```
-
-A failed **commit** comes back as `reason` and is not fatal — the writes landed.
-A failed **write** raises `StoreWriteError` and is fatal to the run. A commit
-that landed but was not **pushed** is printed to stderr by `apply_changes`
-itself rather than returned: the record exists and the next write's push carries
-it, so it is not the caller's decision to make.
-
-The binary is `LOOM_BIN` if set, else `loom` on `$PATH`. `internal/extract` pins
-`LOOM_BIN` to the running executable when it spawns `extract.py`, so a sweep
-writes through the same build it was launched from.
-
-Build paths from `knowledge_store.knowledge_root()` rather than a default of your
-own: it resolves the store as the Go side does (`LOOM_KNOWLEDGE_ROOT`, else
-`$LOOM_HOME/knowledge`, else `~/.loom/knowledge`), and a path under any other
-store comes back refused.
-
-## The extractor checkout is the production pipeline
-
-The extraction daemon (`com.loom.extractor`, `loom extract --watch`) sweeps every
-15 minutes and runs `extract.py` from the directory `LOOM_EXTRACTORS_DIR` names,
-by default `~/code/loom/extractors`. The extractors are Python and are not in
-the release tarball the updater installs, so there is no installed copy: that
-checkout is what writes candidates into the live store. Editing
-`extractors/*.py` there is editing production.
-
-Every run that writes the store from that checkout — each sweep, each
-`loom extract --backfill`, each `loom retrospect` — asks git for the checkout's
-`HEAD` and whether `extractors/` holds uncommitted or untracked changes (ignored
-files such as `__pycache__/` and `results/` do not count), and logs one line to
-`~/.loom/extractor.log` before it extracts anything:
-
-```
-extractors dir=/Users/you/code/loom/extractors rev=<sha> dirty=false
-```
-
-That line is how a store commit is traced back to the extractor code that
-produced it: the store commit's time falls inside a run, and the run names the
-revision and whether the tree was dirty. When git cannot place the directory at
-a commit (not a checkout, no commits yet, git unavailable) the line carries git's
-error in place of the revision.
-
-### The unattended sweep runs only committed code
-
-Nobody watches the sweep, so it is the one run that is gated. When the directory
-is dirty, or git cannot place it at a commit, the sweep logs `sweep skipped` with
-the reason and stops before it reads or writes the ledger
-(`~/.loom/extract.state`). Nothing is marked, so the sessions it would have
-taken stay queued and are extracted by the first sweep after the change is
-committed. While you edit, the daemon waits; commit to let it resume.
-
-The check is repeated immediately before each extraction, since each one runs
-`extract.py` afresh from the checkout and a sweep's extractions span minutes. If
-the directory has become dirty or untraceable, or `HEAD` has moved off the
-revision the sweep logged (a commit landed mid-sweep), the sweep logs
-`sweep stopped` with the cause and ends there. The sessions it had not reached
-stay unmarked and queued, and every extraction it did run is attributable to the
-one revision line; the next sweep logs the new revision.
-
-`loom extract --backfill` and `loom retrospect` are not gated: a human starts
-them and watches their output in the foreground, and they run whatever the
-checkout holds. The revision line says which.
-
-### Failed sessions stay failed
-
-A session the extractor fails on during a sweep or a backfill is recorded
-`failed` in the ledger, and nothing retries it: the sweep and the backfill both
-skip every session the ledger holds, and the only records ever dropped
-automatically are scope skips, which never reached the extractor. `loom
-retrospect` neither reads nor writes the ledger, so its failures burn nothing —
-re-running the command is the retry.
-
-That permanence is accepted rather than given retry machinery, on two different
-grounds:
-
-- **Sweep.** With the gate, the sweep can only fail a session on committed code.
-  A committed extractor broken enough to burn sessions is a defect in reviewed
-  code, handled as one — not a half-saved edit the sweep should have waited out,
-  which is the case the gate removes.
-- **Backfill.** A backfill run from a dirty tree can burn sessions on a
-  half-saved edit, and those records are just as permanent. That is accepted
-  because a human started the run and is watching it: every failure is logged
-  as `FAILED` with its reason, and the revision line shows `dirty=true`.
-
-To re-admit a burned session, delete its entry from `~/.loom/extract.state`
-(the ledger is JSON keyed `<agent>/<session-id>`) while no sweep or backfill is
-running — a running one rewrites the file from its own snapshot and would put the
-entry back. A session summarized after the watermark is then picked up by the
-next sweep; one from before it needs another `loom extract --backfill`. A
-session that landed a ticket-marked commit can also be re-extracted without
-touching the ledger through `loom retrospect <ticket>`, though its `failed`
-record stays. There is no flag that does any of this.
+Pipe a plan to `loom knowledge write`; the writer needs no git of its own. Build
+paths from the store root as the binary resolves it (`LOOM_KNOWLEDGE_ROOT`, else
+`$LOOM_HOME/knowledge`, else `~/.loom/knowledge`): a path under any other store
+is refused.
 
 ## The plan contract
 
 `loom knowledge write` reads one JSON plan on stdin:
 
 ```json
-{"message": "extract abc | loom | 2 truth candidate(s)",
+{"message": "add truth loom/notify-state",
  "changes": [
    {"op": "write",  "path": "...", "body": "..."},
    {"op": "append", "path": "...", "text": "..."},
@@ -306,20 +205,18 @@ record stays. There is no flag that does any of this.
 
 ## Decision: a subcommand, not a documented duplicate convention
 
-The alternative was to leave both languages writing the store directly and
-document the convention — the rules of a path-scoped commit — for each writer to
-re-implement. That is what the store had, and it is why the extractor and the
-TUI had drifted into two implementations of the same rules, one of which
-(`extract.py`'s) had to be written twice: once for the files and once for the
-commit.
+The alternative was to let writers outside Go write the store directly and
+document the convention — the rules of a path-scoped commit — for each one to
+re-implement. The store had that once, and two implementations of the same rules
+drifted apart.
 
-The subcommand was chosen because it gives one implementation. The store's rules
-live in the repo that owns the store, in the language its loader and its TUI are
-already written in, and there is exactly one place where "and commit" has to be
-right. A convention would have needed the same care in every writer that ever
-appears, and a writer that skipped it would look identical to one that did not
-until someone read the store's history.
+The subcommand gives one implementation. The store's rules live in the repo that
+owns the store, in the language its loader and its TUI are already written in,
+and there is exactly one place where "and commit" has to be right. A convention
+would need the same care in every writer that ever appears, and a writer that
+skipped it would look identical to one that did not until someone read the
+store's history.
 
-The cost accepted: the Python side now needs the loom binary present. A missing
-binary fails the run — deliberately, since the alternative is a fallback that
-writes uncommitted files, which is exactly the second writer this removes.
+The cost accepted: such a writer needs the loom binary present, and fails
+without it. A fallback that wrote uncommitted files would be the second writer
+this removes.

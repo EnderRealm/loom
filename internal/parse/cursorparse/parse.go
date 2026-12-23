@@ -86,35 +86,29 @@ type callEvidence struct {
 }
 
 type state struct {
-	s          *summary.SessionSummary
-	transcript *Transcript
-	blobs      map[string]entry
-	metaRaw    []byte
-	fileRaw    []byte
-	unknown    map[string]*summary.UnknownRecord
-	calls      map[string]callEvidence
-	models     map[string][]string
-	seenTurns  map[string]bool
-	seenSteps  map[string]bool
+	s         *summary.SessionSummary
+	blobs     map[string]entry
+	metaRaw   []byte
+	fileRaw   []byte
+	unknown   map[string]*summary.UnknownRecord
+	calls     map[string]callEvidence
+	models    map[string][]string
+	seenTurns map[string]bool
+	seenSteps map[string]bool
 }
 
 // Parse consumes a cursor-store-v1 journal. The journal is replayed before
 // references are followed, so repeated folding is idempotent and sees the
 // same latest SQLite state the transport captured.
 func Parse(r io.Reader) (*summary.SessionSummary, error) {
-	return parse(r, nil)
-}
-
-func parse(r io.Reader, transcript *Transcript) (*summary.SessionSummary, error) {
 	st := &state{
-		transcript: transcript,
-		s:          &summary.SessionSummary{Agent: summary.AgentCursor, ModelProvider: "cursor"},
-		blobs:      map[string]entry{},
-		unknown:    map[string]*summary.UnknownRecord{},
-		calls:      map[string]callEvidence{},
-		models:     map[string][]string{},
-		seenTurns:  map[string]bool{},
-		seenSteps:  map[string]bool{},
+		s:         &summary.SessionSummary{Agent: summary.AgentCursor, ModelProvider: "cursor"},
+		blobs:     map[string]entry{},
+		unknown:   map[string]*summary.UnknownRecord{},
+		calls:     map[string]callEvidence{},
+		models:    map[string][]string{},
+		seenTurns: map[string]bool{},
+		seenSteps: map[string]bool{},
 	}
 	if err := st.replay(r); err != nil {
 		return nil, err
@@ -545,7 +539,6 @@ func (st *state) foldUser(t *summary.Turn, id string) {
 	if t.StartedAt.IsZero() {
 		t.StartedAt = millis(int64(firstVarint(f, 26)))
 	}
-	st.appendRecord("user", t.UserMessage)
 	st.recordLenses(t.UserMessage, summary.OriginUser, "", e.line, t.Idx, t.StartedAt)
 }
 
@@ -575,7 +568,6 @@ func (st *state) foldStep(t *summary.Turn, id string) {
 		}
 		st.checkFields("assistant_message", m, map[int]int{1: 2, 2: 0, 3: 0})
 		appendText(&t.AssistantText, firstString(m, 1))
-		st.appendRecord("assistant", []map[string]any{{"type": "text", "text": firstString(m, 1)}})
 		end := millis(int64(firstVarint(m, 3)))
 		if end.IsZero() {
 			end = millis(int64(firstVarint(m, 2)))
@@ -660,7 +652,6 @@ func (st *state) foldTool(t *summary.Turn, raw []byte) {
 	if task := fieldBytes(f, 19); len(task) > 0 {
 		st.foldTaskResult(&call, task[0])
 	}
-	st.appendTool(call, ce)
 	st.s.ToolCalls = append(st.s.ToolCalls, call)
 	if ce.isError {
 		st.s.Errors = append(st.s.Errors, summary.ErrorEvent{TurnIdx: t.Idx, Source: "tool_error", Message: truncate(ce.result), Time: end})

@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -288,11 +289,48 @@ func TestLoadSkipsArtifactsWithoutFrontmatter(t *testing.T) {
 	}
 }
 
+// TestLoadSkipsArchivedCandidates: a candidate moved under
+// _candidates/_archived/<type>/<scope>/ is out of the review queue while one of
+// each type left in place stays in it, whatever status the archived file states.
+func TestLoadSkipsArchivedCandidates(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("LOOM_KNOWLEDGE_ROOT", root)
+	var want []string
+	for _, plural := range []string{"decisions", "tickets", "truths"} {
+		for _, tree := range []string{"", "_archived"} {
+			id := "loom-" + plural + tree
+			dir := filepath.Join(root, "_candidates", tree, plural, "loom")
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			body := "---\nid: " + id + "\ntitle: T\nstatus: candidate\n---\n\n## Claim\n\nx\n"
+			if err := os.WriteFile(filepath.Join(dir, id+"--20260815-102503.md"), []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if tree == "" {
+				want = append(want, id)
+			}
+		}
+	}
+
+	arts, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, a := range arts {
+		got = append(got, a.ID)
+	}
+	sort.Strings(got)
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("loaded %v, want %v", got, want)
+	}
+}
+
 // TestLoadReadsOnlyMarkdownUnderScopeDirs pins the walker's shape: a file at
 // the root, directly under a type directory, or a non-.md file inside a scope
-// is never an artifact. The extractor's ledger (extract.state) lives outside
-// the store, and this is what keeps a sidecar file from ever reading back as a
-// truth or a candidate should the two trees coincide.
+// is never an artifact, so a sidecar file never reads back as a truth or a
+// candidate.
 func TestLoadReadsOnlyMarkdownUnderScopeDirs(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("LOOM_KNOWLEDGE_ROOT", root)
@@ -308,12 +346,12 @@ func TestLoadReadsOnlyMarkdownUnderScopeDirs(t *testing.T) {
 		}
 	}
 
-	ledger := "{\"sessions\": {\"claude-code/x\": {\"outcome\": \"extracted\", \"scope\": \"loom\", \"remote\": \"github.com/a/loom\"}}}\n"
+	sidecar := "{\"scope\": \"loom\"}\n"
 	mustWrite("truths/loom/good.md", "---\nid: loom-good\ntitle: Good\nstatus: validated\n---\n\n## Claim\n\nyes\n")
-	mustWrite("extract.state", ledger)
-	mustWrite("truths/extract.state", ledger)
-	mustWrite("truths/loom/extract.state", ledger)
-	mustWrite("_candidates/truths/loom/extract.state", ledger)
+	mustWrite("sidecar.json", sidecar)
+	mustWrite("truths/sidecar.json", sidecar)
+	mustWrite("truths/loom/sidecar.json", sidecar)
+	mustWrite("_candidates/truths/loom/sidecar.json", sidecar)
 
 	arts, err := Load()
 	if err != nil {

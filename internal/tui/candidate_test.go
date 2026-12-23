@@ -165,8 +165,8 @@ func TestPromoteCandidate(t *testing.T) {
 	}
 }
 
-// seedFlaggedCandidate rewrites the seeded candidate as the extractor files one
-// it could not route: scope: set to declared, scope_mismatch: warp appended.
+// seedFlaggedCandidate rewrites the seeded candidate as one flagged for its
+// scope: scope: set to declared, scope_mismatch: warp appended.
 func seedFlaggedCandidate(t *testing.T, declared string) (string, Artifact) {
 	t.Helper()
 	root, art := seedCandidate(t)
@@ -348,7 +348,7 @@ func TestRejectCandidate(t *testing.T) {
 	if _, err := os.Stat(art.Path); !os.IsNotExist(err) {
 		t.Errorf("source still present after reject: %v", err)
 	}
-	// Rejected content is preserved verbatim for extractor tuning.
+	// Rejected content is preserved verbatim.
 	body, _ := os.ReadFile(dest)
 	if string(body) != candidateFixture {
 		t.Errorf("rejected file content altered")
@@ -673,19 +673,18 @@ func TestRejectCandidateLeavesDirtUncommitted(t *testing.T) {
 	if err := os.WriteFile(untracked, []byte("untracked\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	modified := filepath.Join(root, "index.md")
+	modified := filepath.Join(root, "README.md")
 	if err := os.WriteFile(modified, []byte("seeded\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	testGit(t, root, "add", "--", modified)
-	testGit(t, root, "commit", "-m", "seed index")
+	testGit(t, root, "commit", "-m", "seed readme")
 	if err := os.WriteFile(modified, []byte("seeded\nedited\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// log.md is the exception, and the live store's normal state: the extractor
-	// appends entries and never commits them, so a reject's file-granular
-	// pathspec folds whatever is pending into its own commit.
-	pending := "\n## [2026-08-16] extract 92118425 | loom | 8 truth candidate(s)\n"
+	// log.md is the exception: an entry whose own commit failed is still
+	// pending, and a reject's file-granular pathspec folds it into its commit.
+	pending := "\n## [2026-08-16] note 92118425 | loom | pending entry\n"
 	if err := os.WriteFile(filepath.Join(root, "log.md"), []byte(logFixture+pending), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -695,15 +694,15 @@ func TestRejectCandidateLeavesDirtUncommitted(t *testing.T) {
 	}
 
 	names := testGit(t, root, "show", "--name-status", "--no-renames", "--format=", "HEAD")
-	if strings.Contains(names, "index.md") || strings.Contains(names, "unrelated--") {
+	if strings.Contains(names, "README.md") || strings.Contains(names, "unrelated--") {
 		t.Errorf("commit absorbed pre-existing dirt:\n%s", names)
 	}
 	st := testGit(t, root, "status", "--porcelain", "-uall")
-	if !strings.Contains(st, "index.md") || !strings.Contains(st, "unrelated--") {
+	if !strings.Contains(st, "README.md") || !strings.Contains(st, "unrelated--") {
 		t.Errorf("pre-existing dirt no longer dirty after reject:\n%s", st)
 	}
-	// The pending extractor entry rode along, and log.md is clean afterwards.
-	if !strings.Contains(testGit(t, root, "show", "HEAD", "--", "log.md"), "extract 92118425") {
+	// The pending entry rode along, and log.md is clean afterwards.
+	if !strings.Contains(testGit(t, root, "show", "HEAD", "--", "log.md"), "note 92118425") {
 		t.Error("commit did not absorb the pending log.md entry")
 	}
 	if strings.Contains(st, "log.md") {
@@ -761,8 +760,8 @@ func TestRejectLogEntryLongIDKeepsTail(t *testing.T) {
 
 // TestRejectLogEntryKeepsBasenameSuffix: a basename is "<id>--<timestamp>.md",
 // so it outgrows its bound exactly when the id is long — and the part a tail cut
-// would take is the timestamp, the only thing that tells apart the siblings a
-// re-run of the extractor emits under one id.
+// would take is the timestamp, the only thing that tells apart siblings that
+// share one id.
 func TestRejectLogEntryKeepsBasenameSuffix(t *testing.T) {
 	longID := strings.Repeat("a", 90)
 	first := Artifact{
@@ -1091,6 +1090,56 @@ func TestPromoteLeftoverAndFailedCommitBothReachTheStatusLine(t *testing.T) {
 	}
 	if !strings.Contains(a.status, "not committed: "+commitWarn.NotCommitted) {
 		t.Errorf("status = %q, dropped the commit's own reason %q", a.status, commitWarn.NotCommitted)
+	}
+}
+
+// TestReviewListKeysPromoteAndReject drives the review list as a reviewer does:
+// the candidate is listed, p leaves it listed as validated, x takes it off the
+// list, and either way the store commit lands clean.
+func TestReviewListKeysPromoteAndReject(t *testing.T) {
+	for _, tc := range []struct{ key, status, listed string }{
+		{"p", "promoted → ", "validated"},
+		{"x", "rejected — archived to _rejected/", ""},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			root, art := seedGitCandidate(t)
+			a := App{overlay: overlayKnowledge}
+			a.knowledge.setSize(120, 30)
+			// Every message the update loop would deliver, but for the timer that
+			// clears the status line.
+			deliver := func(cmd tea.Cmd) {
+				t.Helper()
+				for _, msg := range drainCmd(cmd) {
+					switch msg.(type) {
+					case knowledgeLoadedMsg, statusMsg, knowledgeCommittedMsg:
+						m, _ := a.Update(msg)
+						a = m.(App)
+					}
+				}
+			}
+			deliver(loadKnowledgeCmd())
+			if out := a.knowledge.view(); !strings.Contains(out, art.ID) || !strings.Contains(out, "candidate") {
+				t.Fatalf("list does not show the candidate:\n%s", out)
+			}
+
+			m, cmd := a.Update(keyPress(tc.key))
+			a = m.(App)
+			deliver(cmd)
+
+			if !strings.Contains(a.status, tc.status) || strings.Contains(a.status, "not committed") || strings.Contains(a.status, "not saved") {
+				t.Errorf("status = %q, want a clean %q", a.status, tc.status)
+			}
+			listed := ""
+			if arts := a.knowledge.artifacts; len(arts) == 1 {
+				listed = arts[0].Status
+			}
+			if listed != tc.listed {
+				t.Errorf("listed status = %q, want %q", listed, tc.listed)
+			}
+			if dirt := testGit(t, root, "status", "--porcelain"); dirt != "" {
+				t.Errorf("the gesture left the store dirty:\n%s", dirt)
+			}
+		})
 	}
 }
 

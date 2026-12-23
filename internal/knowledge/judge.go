@@ -18,8 +18,8 @@ import (
 // can stand a fake judge in for the model.
 const EnvDupesJudgeBin = "LOOM_DUPES_JUDGE_BIN"
 
-// defaultJudgeBin is the path extract.py invokes claude by (CLAUDE_BIN), kept in
-// step by hand as internal/extract's claudeBin is.
+// defaultJudgeBin is where Homebrew installs claude, named in full because
+// launchd's default PATH does not reach it.
 const defaultJudgeBin = "/opt/homebrew/bin/claude"
 
 const (
@@ -37,7 +37,7 @@ type ClaudeJudge struct {
 }
 
 // NewClaudeJudge resolves the judge binary — LOOM_DUPES_JUDGE_BIN, else the
-// path extract.py invokes — and fails once when it is not there, rather than
+// Homebrew path — and fails once when it is not there, rather than
 // once per cluster.
 func NewClaudeJudge() (ClaudeJudge, error) {
 	bin := defaultJudgeBin
@@ -65,7 +65,7 @@ type judgeMember struct {
 	Claim string `json:"claim"`
 }
 
-const judgeInstructions = `You are reviewing candidate truths — durable facts an extractor pulled out of agent session transcripts — for duplicates. A keyword-overlap pass grouped the candidates below because their wording overlaps; overlap alone does not make them the same truth.
+const judgeInstructions = `You are reviewing candidate truths — durable facts written from agent session transcripts — for duplicates. A keyword-overlap pass grouped the candidates below because their wording overlaps; overlap alone does not make them the same truth.
 
 Partition the candidates into groups so that each group holds candidates stating the same truth: a reviewer who promoted any one of them would have no reason to keep the others. Candidates that are related but make different claims — a different mechanism, a different component, one a consequence or a special case of another — belong in separate groups. A candidate that states the same truth as no other is a group of its own.
 
@@ -93,9 +93,8 @@ func judgePrompt(cluster []DupeNode) (string, error) {
 }
 
 // Partition runs claude with no tools and no MCP servers, from the empty
-// machinery directory extract.py uses, for the reasons extract.py's
-// call_claude gives: candidate text is transcript-derived and so untrusted, and
-// no repo's CLAUDE.md should reach the prompt. The prompt goes on stdin and
+// $LOOM_HOME/machinery: candidate text is transcript-derived and so untrusted,
+// and no repo's CLAUDE.md should reach the prompt. The prompt goes on stdin and
 // every argument as argv, never through a shell.
 func (j ClaudeJudge) Partition(cluster []DupeNode) ([]JudgeGroup, error) {
 	prompt, err := judgePrompt(cluster)

@@ -95,13 +95,3 @@ no Gemini rates in any case. Cost is null with a pricing warning naming why.
 An execution record whose `runtime` is `antigravity-cli` is accepted, and one
 naming `agent: antigravity-cli` with the conversation id as `session_id` joins
 the folded session ([Execution records](execution-records.md)).
-
-## Knowledge extraction
-
-`extractors/transcript.py` recognizes an agy transcript by its step records
-and recasts the steps as the user, assistant, `tool_use` and `tool_result`
-records `preprocess()` reads, with `source_runtime` `antigravity-cli`; a
-`run_command` becomes a `Bash` call so commit lines in its output cite
-tickets. All agy text reaches a model through `preprocess()` and its
-redaction, as Claude and Cursor text does ([Transcript trust and
-redaction](transcript-trust-and-redaction.md)).

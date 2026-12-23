@@ -1065,17 +1065,16 @@ func TestApplyNoChangeLeavesNoCommit(t *testing.T) {
 }
 
 // TestApplyInCommitsAgainstTheRootItIsGiven: the caller that resolves the store
-// itself — internal/extract, from the extractor's persisted tunables — gets the
-// writes, the containment check and the commit held against that root rather
-// than against knowledge.Root().
+// itself gets the writes, the containment check and the commit held against
+// that root rather than against knowledge.Root().
 func TestApplyInCommitsAgainstTheRootItIsGiven(t *testing.T) {
 	root := seedStore(t)
 	// knowledge.Root() now points elsewhere: ApplyIn must ignore it.
 	t.Setenv("LOOM_KNOWLEDGE_ROOT", t.TempDir())
 
-	warn, err := ApplyIn(root, "retrospect loom/one | loom | 1 truth candidates, 0 decision candidates",
+	warn, err := ApplyIn(root, "add knowledge scope loom",
 		func(tx *Tx) error {
-			return tx.Append(filepath.Join(root, "log.md"), "\n## [2026-08-23] retrospect loom/one\n")
+			return tx.Append(filepath.Join(root, "log.md"), "\n## [2026-08-23] add knowledge scope loom\n")
 		})
 
 	if err != nil || warn.NotCommitted != "" {

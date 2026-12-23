@@ -1,7 +1,7 @@
 // Package summary defines the agent-agnostic shape that both Claude Code and
 // Codex CLI session transcripts collapse into. Per-agent parsers in sibling
-// packages are responsible for the mapping; downstream code (storage, queries,
-// extractors) only sees this shape.
+// packages are responsible for the mapping; downstream code (storage,
+// queries) only sees this shape.
 package summary
 
 import (

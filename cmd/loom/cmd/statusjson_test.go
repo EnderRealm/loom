@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"loom/internal/config"
-	"loom/internal/extract"
 	"loom/internal/launchd"
 	"loom/internal/updater"
 	"loom/transport/cursor"
@@ -165,8 +164,8 @@ func runStatusJSON(t *testing.T) (string, statusJSON) {
 	if _, err := dec.Token(); err != io.EOF {
 		t.Fatalf("stdout holds more than one JSON object (%v):\n%s", err, raw)
 	}
-	if len(report.Components) != 5 {
-		t.Fatalf("components = %d, want all five:\n%s", len(report.Components), raw)
+	if len(report.Components) != 4 {
+		t.Fatalf("components = %d, want all four:\n%s", len(report.Components), raw)
 	}
 	return raw, report
 }
@@ -191,7 +190,8 @@ func TestStatusJSON(t *testing.T) {
 		if err := config.WriteRole(config.RoleServer); err != nil {
 			t.Fatal(err)
 		}
-		for _, label := range []string{receiver.AgentLabel, summarizerLabel, extract.AgentLabel, updater.AgentLabel} {
+		// The extractor job an earlier release left is not a component.
+		for _, label := range []string{receiver.AgentLabel, summarizerLabel, updater.ExtractorLabel, updater.AgentLabel} {
 			put(t, h.agentPlist(label), "plist\n")
 		}
 		// A boot-time daemon: the system plist is the one reported, and it alone
@@ -200,12 +200,11 @@ func TestStatusJSON(t *testing.T) {
 
 		put(t, h.job(launchd.User, receiver.AgentLabel), printOutput("running", "last exit code = (never exited)"))
 		put(t, h.job(launchd.User, summarizerLabel), printOutput("spawn scheduled", "last exit code = 78: EX_CONFIG"))
-		put(t, h.job(launchd.User, extract.AgentLabel), printOutput("not running", "last terminating signal = Killed: 9"))
-		put(t, h.job(launchd.System, shipper.AgentLabel), printOutput("running", "last exit code = 1"))
+		put(t, h.job(launchd.User, updater.ExtractorLabel), printOutput("running", "last exit code = (never exited)"))
+		put(t, h.job(launchd.System, shipper.AgentLabel), printOutput("not running", "last terminating signal = Killed: 9"))
 		// Nothing for the updater: installed, never loaded, no log.
 		putLog(t, filepath.Join(config.Home(), "receiver.log"))
 		putLog(t, filepath.Join(config.Home(), "summarizer.log"))
-		putLog(t, extract.LogPath())
 		putLog(t, filepath.Join(config.TransportDir(), "shipper.log"))
 		put(t, notifyState(), syncedState)
 		stage(t, "shipped", 3)
@@ -225,11 +224,8 @@ func TestStatusJSON(t *testing.T) {
 				"summarizer": {"installed": true, "expected": true, "state": "spawn scheduled",
 					"last_exit_code": 78, "last_exit_signal": null, "last_exit_reason": null,
 					"last_activity": "2026-11-24T09:30:00Z", "error": null},
-				"extractor": {"installed": true, "expected": true, "state": "not running",
+				"shipper": {"installed": true, "expected": false, "state": "not running",
 					"last_exit_code": null, "last_exit_signal": "Killed: 9", "last_exit_reason": null,
-					"last_activity": "2026-11-24T09:30:00Z", "error": null},
-				"shipper": {"installed": true, "expected": false, "state": "running",
-					"last_exit_code": 1, "last_exit_signal": null, "last_exit_reason": null,
 					"last_activity": "2026-11-24T09:30:00Z", "error": null},
 				"updater": {"installed": true, "expected": true, "state": "not-loaded",
 					"last_exit_code": null, "last_exit_signal": null, "last_exit_reason": null,
@@ -324,7 +320,7 @@ func TestStatusJSONUnreadable(t *testing.T) {
 		if err := config.WriteRole(config.RoleServer); err != nil {
 			t.Fatal(err)
 		}
-		for _, label := range []string{receiver.AgentLabel, summarizerLabel, extract.AgentLabel, shipper.AgentLabel, updater.AgentLabel} {
+		for _, label := range []string{receiver.AgentLabel, summarizerLabel, shipper.AgentLabel, updater.AgentLabel} {
 			put(t, h.agentPlist(label), "plist\n")
 			put(t, h.job(launchd.User, label), printOutput("running", "last exit code = 0"))
 		}
@@ -394,7 +390,7 @@ func TestStatusJSONUnreadable(t *testing.T) {
 	shipCursor := func() string {
 		return filepath.Join(config.TransportDir(), "cursors", string(cursor.KindShip), "claude-code", "unshipped.cursor")
 	}
-	all := []string{"receiver", "summarizer", "extractor", "shipper", "updater"}
+	all := []string{"receiver", "summarizer", "shipper", "updater"}
 
 	t.Run("baseline reads clean", func(t *testing.T) {
 		healthyHost(t)

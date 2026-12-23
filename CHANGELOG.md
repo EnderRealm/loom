@@ -12,11 +12,19 @@ versioning follows [SemVer](https://semver.org/spec/v2.0.0.html).
   restarts on this release; nothing needs setting. Its plist carries no
   `--addr`, so the new default applies without a reinstall. A receiver with
   `receiver_addr` set keeps that address.
+- The updater removes the `com.loom.extractor` job and its plist by itself
+  when it restarts on this release; nothing needs running. It leaves
+  `~/.loom/extract-env`, `~/.loom/extract.state` and `~/.loom/extractor.log`
+  behind, all safe to delete. A machine without the updater removes the job
+  with `loom uninstall` and a reinstall of what it runs.
+- `LOOM_KNOWLEDGE_ROOT` is read from the environment only. A value persisted
+  in `~/.loom/extract-env` no longer applies, and since no launchd plist
+  carries the variable, the summarizer daemon reads `$LOOM_HOME/knowledge`.
 
 ### Added
 
-- Antigravity CLI (agy) sessions are captured, shipped, summarized and
-  extracted under the agent `antigravity-cli`. The shipper reads the sessions
+- Antigravity CLI (agy) sessions are captured, shipped and summarized under
+  the agent `antigravity-cli`. The shipper reads the sessions
   dir from the `antigravity-cli` entry in warp's `~/.warp/harnesses.json` and,
   with no entry, logs a skip and reads no default path; each conversation's
   cwd comes from agy's `conversation_summaries.db`. `internal/parse/agyparse`
@@ -47,6 +55,18 @@ versioning follows [SemVer](https://semver.org/spec/v2.0.0.html).
   tests fail publishes no release. The three `internal/escapes` fixture tests
   that read the operator's tk store and project checkouts are skipped there.
   See `docs/releasing.md`.
+
+### Removed
+
+- Knowledge extraction. `loom extract`, `loom retrospect`, the
+  `com.loom.extractor` agent, `loom install extractor`, the Python project in
+  `extractors/` and its make targets, and the eval fixtures in `knowledge/`
+  are gone, and `loom status` and `loom status --json` no longer report an
+  extractor. Loom stores and queries sessions and knowledge. The knowledge
+  store, `loom knowledge`, `loom relevant` and the TUI's candidate review
+  work as before. The scope section of `loom status` always counts Claude Code
+  sessions of at least 3 turns, since `LOOM_EXTRACT_MIN_TURNS` went with the
+  extractor.
 
 ### Fixed
 

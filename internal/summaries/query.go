@@ -263,28 +263,20 @@ func loadCompactions(db *sql.DB, v *View) error {
 	return rows.Err()
 }
 
-// SessionSource is one summarized session's identity plus the raw artifact
-// the summarizer folded. Consumed by the knowledge extraction trigger, which
-// re-reads the artifact rather than the derived rows.
+// SessionSource is one summarized session's identity, size and where it ran,
+// which is what a knowledge scope is derived from.
 type SessionSource struct {
-	Agent      string
-	SessionID  string
-	SourcePath string
-	GitRemote  string
-	CwdRaw     string // sidecar-captured raw cwd, the checkout the session ran in
-	// TurnCount is how many turns the summarizer folded, valid only when
-	// TurnCountKnown: the column is nullable, and a row that carries no count
-	// must not read as a zero-turn session.
-	TurnCount      int
-	TurnCountKnown bool
+	Agent     string
+	SessionID string
+	GitRemote string
+	CwdRaw    string // sidecar-captured raw cwd, the checkout the session ran in
+	TurnCount int
 }
 
-// LoadSessionSources returns every summarized session that still records its
-// source artifact and was summarized at or after since, newest-summarized
-// first. A zero since is unbounded. Returns nil when summaries.db doesn't
-// exist yet (the summarizer may not be installed), mirroring Load's
-// degrade-silently contract.
-func LoadSessionSources(since time.Time) ([]SessionSource, error) {
+// LoadSessionSources returns every summarized session, newest-summarized first.
+// Returns nil when summaries.db doesn't exist yet (the summarizer may not be
+// installed), mirroring Load's degrade-silently contract.
+func LoadSessionSources() ([]SessionSource, error) {
 	dbPath := filepath.Join(config.Home(), "summaries.db")
 	if _, err := os.Stat(dbPath); err != nil {
 		return nil, nil
@@ -298,12 +290,11 @@ func LoadSessionSources(since time.Time) ([]SessionSource, error) {
 	defer db.Close()
 
 	rows, err := db.Query(`
-		SELECT agent, session_id, source_path, git_remote, cwd_raw, turn_count
+		SELECT agent, session_id, git_remote, cwd_raw, turn_count
 		FROM sessions
-		WHERE source_path IS NOT NULL AND source_path != ''
-		  AND summarized_at >= ? AND `+notClaudeSubagent(db)+`
+		WHERE ` + notClaudeSubagent(db) + `
 		ORDER BY summarized_at DESC
-	`, since.UTC().Format(time.RFC3339Nano))
+	`)
 	if err != nil {
 		return nil, fmt.Errorf("query session sources: %w", err)
 	}
@@ -312,141 +303,19 @@ func LoadSessionSources(since time.Time) ([]SessionSource, error) {
 	var out []SessionSource
 	for rows.Next() {
 		var (
-			s          SessionSource
-			sourcePath sql.NullString
-			gitRemote  sql.NullString
-			cwdRaw     sql.NullString
-			turnCount  sql.NullInt64
+			s                 SessionSource
+			gitRemote, cwdRaw sql.NullString
+			turnCount         sql.NullInt64
 		)
-		if err := rows.Scan(&s.Agent, &s.SessionID, &sourcePath, &gitRemote, &cwdRaw, &turnCount); err != nil {
+		if err := rows.Scan(&s.Agent, &s.SessionID, &gitRemote, &cwdRaw, &turnCount); err != nil {
 			return nil, err
 		}
-		s.SourcePath = sourcePath.String
 		s.GitRemote = gitRemote.String
 		s.CwdRaw = cwdRaw.String
 		s.TurnCount = int(turnCount.Int64)
-		s.TurnCountKnown = turnCount.Valid
 		out = append(out, s)
 	}
 	return out, rows.Err()
-}
-
-// LoadSessionsForTicket returns every summarized session that landed a commit
-// for ticketID, deduped to one entry per session and ordered by that session's
-// earliest such commit. Returns nil when summaries.db doesn't exist yet,
-// mirroring LoadSessionSources' degrade-silently contract — but a DB predating
-// the commits table is an error rather than an empty answer, because "no
-// sessions" from a DB that cannot hold the answer reads exactly like a ticket
-// that landed no commits, and the caller acts on that reading.
-func LoadSessionsForTicket(ticketID string) ([]SessionSource, error) {
-	return LoadSessionsForTickets([]string{ticketID})
-}
-
-// LoadSessionsForTickets is LoadSessionsForTicket over a set of ids — an epic
-// and its children, resolved by the caller through tk — with each
-// (agent, session_id) selected once however many of the ids its commits carry.
-// One session commonly lands commits for several children of one epic, and an
-// extraction per child would spend the same transcript again for the same
-// candidates. The order is by the session's earliest commit for any of the ids,
-// so it is the order the work happened in across the whole set.
-func LoadSessionsForTickets(ticketIDs []string) ([]SessionSource, error) {
-	dbPath := filepath.Join(config.Home(), "summaries.db")
-	if _, err := os.Stat(dbPath); err != nil {
-		return nil, nil
-	}
-
-	dsn := readOnlyDSN(dbPath)
-	db, err := sql.Open("sqlite", dsn)
-	if err != nil {
-		return nil, fmt.Errorf("open summaries.db: %w", err)
-	}
-	defer db.Close()
-
-	if v := schemaVersionOf(db); v < commitsSchemaVersion {
-		return nil, fmt.Errorf("summaries.db records schema %d, need %d — run `loom summarize --rebuild`", v, commitsSchemaVersion)
-	}
-
-	// A Claude subagent's commit is read as its parent's, and not at all when
-	// the parent has no row.
-	rows, err := db.Query(`
-		SELECT o.agent, o.session_id, c.subject, c.committed_at,
-		       o.source_path, o.git_remote, o.cwd_raw
-		FROM commits c
-		JOIN (SELECT agent, session_id, ` + commitOwner(db) + ` AS owner_id FROM sessions) k
-		  ON k.agent = c.agent AND k.session_id = c.session_id
-		JOIN sessions o ON o.agent = k.agent AND o.session_id = k.owner_id
-		WHERE o.source_path IS NOT NULL AND o.source_path != ''
-	`)
-	if err != nil {
-		return nil, fmt.Errorf("query ticket sessions: %w", err)
-	}
-	defer rows.Close()
-
-	// The commit subject's `[<id>]` marker is matched here rather than by a SQL
-	// LIKE: a tk ticket id may legally contain `_`, which LIKE reads as a
-	// single-character wildcard, and an ESCAPE clause around it is more fragile
-	// than an exact comparison.
-	wanted := make(map[string]bool, len(ticketIDs))
-	for _, id := range ticketIDs {
-		wanted[id] = true
-	}
-
-	type hit struct {
-		src   SessionSource
-		first time.Time
-	}
-	idx := map[string]int{}
-	var hits []hit
-
-	for rows.Next() {
-		var (
-			s                             SessionSource
-			subject, committedAt          sql.NullString
-			sourcePath, gitRemote, cwdRaw sql.NullString
-		)
-		if err := rows.Scan(&s.Agent, &s.SessionID, &subject, &committedAt,
-			&sourcePath, &gitRemote, &cwdRaw); err != nil {
-			return nil, err
-		}
-		if id, ok := MarkerTicketID(subject.String); !ok || !wanted[id] {
-			continue
-		}
-		var at time.Time
-		if committedAt.Valid {
-			at, _ = time.Parse(time.RFC3339Nano, committedAt.String)
-		}
-		// One session commonly lands several commits for the same ticket; keep
-		// the earliest, so the order below is the order the work happened in.
-		if i, ok := idx[SessionKey(s.Agent, s.SessionID)]; ok {
-			if !at.IsZero() && (hits[i].first.IsZero() || at.Before(hits[i].first)) {
-				hits[i].first = at
-			}
-			continue
-		}
-		s.SourcePath = sourcePath.String
-		s.GitRemote = gitRemote.String
-		s.CwdRaw = cwdRaw.String
-		idx[SessionKey(s.Agent, s.SessionID)] = len(hits)
-		hits = append(hits, hit{src: s, first: at})
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-
-	// committed_at can be NULL or unparseable, so the session id breaks the tie:
-	// the order matters less than it being the same on every run.
-	sort.Slice(hits, func(i, j int) bool {
-		if !hits[i].first.Equal(hits[j].first) {
-			return hits[i].first.Before(hits[j].first)
-		}
-		return hits[i].src.SessionID < hits[j].src.SessionID
-	})
-
-	var out []SessionSource
-	for _, h := range hits {
-		out = append(out, h.src)
-	}
-	return out, nil
 }
 
 // MarkerTicketID returns the ticket id named by a commit subject's `[<id>]`
@@ -505,7 +374,7 @@ type SessionCommit struct {
 }
 
 // LoadSessionsAndCommits returns every summarized session and every commit
-// those sessions landed. Unlike LoadSessionsForTickets, a missing summaries.db
+// those sessions landed. Unlike LoadSessionSources, a missing summaries.db
 // is an error as well as one predating the commits table: this read's empty
 // answer is "no session worked on anything", and a DB that is absent or
 // cannot hold commits would read exactly like that.
@@ -696,12 +565,11 @@ func LoadActivity(window time.Duration) (*ActivityView, error) {
 }
 
 // notClaudeSubagent is the WHERE term that keeps Claude subagent sessions out
-// of a read treating each session as one someone started: the knowledge
-// trigger, which would spend an extraction on every dispatch; the activity
-// counts, where one /work run would read as five sessions; and the synthesis
-// spans. The parent's transcript, subagents rows and friction already carry
-// each dispatch. A database predating those rows holds none, and may lack the
-// column the term reads.
+// of a read treating each session as one someone started: the scope counts and
+// the activity counts, where one /work run would read as five sessions; and the
+// synthesis spans. The parent's transcript, subagents rows and friction already
+// carry each dispatch. A database predating those rows holds none, and may lack
+// the column the term reads.
 func notClaudeSubagent(db *sql.DB) string {
 	if schemaVersionOf(db) < subagentSessionSchemaVersion {
 		return "1"

@@ -245,17 +245,16 @@ func commitKnowledge(root string, paths, droppable []string, message string) (co
 }
 
 // pushKnowledge publishes the store's branch to its upstream. The store's
-// commits are the only copy of a human's promote and reject decisions —
-// candidates are recoverable by re-extraction, the decisions are not — so the
+// commits are the only copy of a human's promote and reject decisions, so the
 // window between a commit and its publication is the store's real exposure, and
 // it is closed by the gesture that opened it rather than by a timer. No retry
 // machinery: a push carries every commit before it, so the next gesture's push
-// is this one's retry — for a transient failure. A non-fast-forward rejection is
-// the exception, and the likeliest one for a store shared across machines: every
-// later push is rejected identically until a human pulls or rebases, which is
-// theirs to do rather than ours to do behind them. A store with nothing to push
-// to degrades with a stated reason rather than an error, the way a store that is
-// not a repo does.
+// is this one's retry — for a transient failure. A non-fast-forward rejection
+// is the exception, and the likeliest one for a store shared across machines:
+// every later push is rejected identically until a human pulls or rebases,
+// which is theirs to do rather than ours to do behind them. A store with
+// nothing to push to degrades with a stated reason rather than an error, the
+// way a store that is not a repo does.
 func pushKnowledge(root string) error {
 	// A detached HEAD and absent tracking configuration are both answered by git
 	// exiting non-zero. Only an exit status means git ran and answered: a git
@@ -395,14 +394,14 @@ func SanitizeRecord(message string) string {
 	return string(flat[:MessageMax-1]) + "…"
 }
 
-// flattenRecord maps every rune that could break a one-line record onto a space:
-// control characters, the Unicode format characters (bidi overrides and
+// flattenRecord maps every rune that could break a one-line record onto a
+// space: control characters, the Unicode format characters (bidi overrides and
 // isolates, which reorder a record without appearing in it) and the line and
 // paragraph separators. The text it guards names an artifact id and scope taken
-// from candidate frontmatter the LLM extractor wrote out of a session
-// transcript, so an unfiltered rune would forge a commit-message trailer, an
-// extra knowledge-git.log line, or a misleading rendering of either —
-// corrupting the audit trail these records exist to be.
+// from candidate frontmatter an LLM wrote out of a session transcript, so an
+// unfiltered rune would forge a commit-message trailer, an extra
+// knowledge-git.log line, or a misleading rendering of either — corrupting the
+// audit trail these records exist to be.
 func flattenRecord(s string) string {
 	flat := strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == '\u2028' || r == '\u2029' {
@@ -415,10 +414,8 @@ func flattenRecord(s string) string {
 
 // appendKnowledgeGitLog appends one timestamped line to the knowledge-git log.
 // The line is flattened here rather than in each caller, so no caller can write
-// a record that forges a second one; flattenRecord is idempotent, so the callers
-// that flatten their own variable part first are unaffected. Defence in depth
-// rather than a live hole: no extractor-written text reaches this unflattened
-// today, since CANDIDATE_ID_RE gates the candidate filename.
+// a record that forges a second one; flattenRecord is idempotent, so the
+// callers that flatten their own variable part first are unaffected.
 func appendKnowledgeGitLog(line string) {
 	p := knowledgeGitLogPath()
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
@@ -475,10 +472,10 @@ func shortGit(out string) string {
 	return truncate(flattenRecord(first), gitReasonMax)
 }
 
-// shortenPath and truncate are the TUI's display helpers, duplicated here rather
-// than imported: the store is written by the CLI and the extractor too, and
-// importing internal/tui for two string functions would drag the whole
-// fullscreen model in behind them.
+// shortenPath and truncate are the TUI's display helpers, duplicated here
+// rather than imported: the store is written by the CLI too, and importing
+// internal/tui for two string functions would drag the whole fullscreen model
+// in behind them.
 func shortenPath(p string) string {
 	home, err := os.UserHomeDir()
 	if err == nil && home != "" && strings.HasPrefix(p, home) {

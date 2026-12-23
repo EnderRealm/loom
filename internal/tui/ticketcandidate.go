@@ -380,7 +380,7 @@ func (m knowledgeModel) filingView() string {
 		boxWidth = 40
 	}
 	var b strings.Builder
-	// Every field here is data: the candidate is extractor-written and the
+	// Every field here is data: the candidate is transcript-derived and the
 	// matches and diagnostics come from the shared tk store, so each line is
 	// stripped of terminal controls before it is truncated or styled.
 	b.WriteString(StyleSection.Render(sanitize("File " + f.art.TicketType + " in " + f.art.Scope + ": " + f.art.Title)))

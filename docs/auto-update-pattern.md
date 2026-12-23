@@ -275,6 +275,19 @@ never rewrites the machine's persisted role.
 Only agents whose plist is present are re-bootstrapped (the same
 "loaded" gating the kickstart path used).
 
+**Retiring an agent.** The update to the release that drops an agent is run
+by the previous release's updater, which still lists it, and which calls a
+`<bin> install <component>` the new binary refuses. So removal cannot live
+in the update step. It runs in the new updater's daemon loop, before each
+tick: when the retired job's plist is on disk or launchd still has the job
+loaded, the updater boots it out and deletes the plist, logs it, and does
+nothing on later passes. It looks in the domain the retired job was
+installed into, not the updater's own: a boot-time updater still removes
+its user's LaunchAgent, and with nobody logged in there is no job to boot
+out, only the plist to delete. A failure is logged and tried again on the
+next pass. `com.loom.extractor` was retired this way (`removeExtractor` in
+`internal/updater/updater.go`).
+
 **A successful install is not proof of a restart.** The bootout+bootstrap
 path above (`loom/updater-re-bootstrap-92cf`) does run and always covered
 every agent — the worker list has held all of them since it landed, and

@@ -143,24 +143,20 @@ These are the kinds of things that matter.
 
 ## Truth lifecycle
 
-### 1. Extract
+### 1. Write
 
-From:
+From what sessions and tickets turned up. Loom stores and queries truths; it
+does not extract them.
 
-- session summaries (Discoveries, Problems)
-- tickets (blocked states, debugging notes)
-
-### 2. Enrich
-
-Convert into:
+A truth has:
 
 - clear claim
 - why it matters
 - supporting evidence
 
-Remove narrative.
+No narrative.
 
-### 3. Validate
+### 2. Validate
 
 Lightweight:
 
@@ -168,9 +164,9 @@ Lightweight:
 - confirmed in code or behavior
 - human-reviewed
 
-### 4. Promote
+### 3. Promote
 
-Move into `knowledge/truths/` only when:
+Move into `truths/` only when:
 
 - reusable
 - understandable out of context
@@ -215,48 +211,15 @@ That is enough.
 
 ---
 
-## First system to build
+## What loom does
 
-Not a service.
-Not loom.
-Not orchestration.
-
-Just:
-
-**A simple truth extractor**
-
-Input:
-
-- session markdown
-- ticket markdown
-
-Output:
-
-- candidate truth files
-
-Steps:
-
-1. parse sections like Discoveries / Problems / Blocked
-2. extract candidate statements
-3. normalize into short truth drafts
-4. dedupe
-5. write to `_candidates/truths/`
+- captures sessions and ships them to one receiver
+- folds them into a summary database and answers queries over it
+- keeps the knowledge store: every write is one commit, pushed
+- ranks truths and decisions against a ticket (`loom relevant`)
+- lists candidates for a person to promote or reject
 
 No auto-promotion.
-
----
-
-## Promotion workflow
-
-Manual.
-
-Flow:
-
-- script generates candidates
-- you review
-- you promote good ones to `knowledge/truths/`
-
-This keeps the system clean.
 
 ---
 
@@ -277,50 +240,6 @@ If that works:
 - you don't need complex orchestration
 - you don't need large prompts
 - you don't need most of Forge
-
----
-
-## What NOT to do next
-
-Do NOT:
-
-- build loom yet
-- build a distributed system
-- design MCP surfaces
-- redesign tickets
-- create large backlogs
-
-That is the old pattern.
-
----
-
-## What to do next (concrete)
-
-### Step 1
-
-Write `knowledge/truths/truth.md` (you did this)
-
-### Step 2
-
-Pick 5 real artifacts:
-
-- 2 sessions
-- 2 tickets
-- 1 pattern
-
-Manually extract truths.
-
-### Step 3
-
-Create 5–10 truth files.
-
-### Step 4
-
-Refine structure based on reality.
-
-### Step 5
-
-Write a simple extraction script.
 
 ---
 

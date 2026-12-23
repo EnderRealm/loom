@@ -13,14 +13,13 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"loom/internal/extract"
 	"loom/internal/knowledge"
 	"loom/internal/knowledge/store"
+	"loom/internal/scope"
 )
 
-// The plan's op vocabulary. Declared rather than spelled at each comparison:
-// the Python client under extractors/ writes these strings, so they are a
-// contract between the two languages (docs/knowledge-store-writes.md).
+// The plan's op vocabulary: a contract with every program that writes a plan
+// (docs/knowledge-store-writes.md).
 const (
 	opWrite  = "write"
 	opAppend = "append"
@@ -111,7 +110,7 @@ func newKnowledgeDupesCmd() *cobra.Command {
 // nodes the size cap shed. A judge failure costs only its own cluster; the
 // count of them is the returned error. Every candidate-derived field passes
 // through oneLine on its way out: ids, paths and sessions are frontmatter and
-// filenames the extractor wrote from transcripts, and parseArtifact keeps any
+// filenames written from transcripts, and parseArtifact keeps any
 // terminal control they carry.
 func reportDupes(out, errOut io.Writer, root string, d knowledge.Dupes, judge knowledge.Judge) error {
 	fmt.Fprintf(out, "%d truth candidate(s): %d same-id cluster(s), %d blocked cluster(s), %d shed by the size cap\n",
@@ -242,7 +241,7 @@ func newKnowledgeWriteCmd() *cobra.Command {
 		Short: "Apply one JSON write plan, read from stdin, to the knowledge store",
 		Long: "Reads one JSON plan on stdin and applies it to ~/.loom/knowledge, committing " +
 			"every path it touched as one record and pushing that commit:\n\n" +
-			`  {"message": "extract abc | loom | 2 truth candidate(s)",` + "\n" +
+			`  {"message": "add truth loom/build-cache",` + "\n" +
 			`   "changes": [{"op": "write", "path": "...", "body": "..."}]}` + "\n\n" +
 			"Ops: write (path, body), append (path, text), remove (path), rename (from, to, " +
 			"droppable), touch (path). Prints {\"warn\": \"<reason or empty>\", \"push_warn\": " +
@@ -315,12 +314,13 @@ func newKnowledgeScopeCmd() *cobra.Command {
 func newKnowledgeScopeAddCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "add <name>...",
-		Short: "Create truths/<name>/ so that project's sessions are extracted",
-		Long: "Creates truths/<name>/ under the store the extractor writes, and commits and " +
-			"pushes it. Extraction is gated on that directory: a session whose scope has none " +
-			"is skipped, and there is deliberately no default scope. `loom status` lists the " +
-			"scopes this host's sessions resolve to that have no directory yet. See " +
-			"docs/knowledge-scopes.md.",
+		Short: "Create truths/<name>/, a project's scope in the knowledge store",
+		Long: "Creates truths/<name>/ under the knowledge store (LOOM_KNOWLEDGE_ROOT, else " +
+			"$LOOM_HOME/knowledge), and commits and pushes it. That directory is what makes a " +
+			"project a scope: `loom summarize` keeps a project_state row for each one, and " +
+			"`loom relevant` ranks a truth in the ticket's own scope ahead of an equal match from " +
+			"another. `loom status` lists the scopes this host's sessions resolve to that have no " +
+			"directory yet. See docs/knowledge-scopes.md.",
 		Args: cobra.MinimumNArgs(1),
 		// A refused name is one line on stderr, printed once by Execute, rather
 		// than cobra's copy plus a usage dump.
@@ -333,31 +333,22 @@ func newKnowledgeScopeAddCmd() *cobra.Command {
 }
 
 // addKnowledgeScopes creates one directory per named scope, as one record.
-//
-// The store is the extractor's, resolved from its persisted tunables rather
-// than from knowledge.Root(): the gate a sweep checks is under that root, and a
-// scope created anywhere else would leave the sessions it was created for still
-// skipped.
 func addKnowledgeScopes(out io.Writer, names []string) error {
 	// Validated whole before anything is written, as a write plan is: a
-	// half-applied invocation leaves the operator to work out which half. The
-	// name half of the gate only — the directory this is about to create is
-	// precisely what the store half would refuse the name for.
+	// half-applied invocation leaves the operator to work out which half.
 	for _, name := range names {
-		if err := extract.ValidScopeName(name); err != nil {
+		if err := scope.ValidName(name); err != nil {
 			return err
 		}
 	}
-	root := extract.CurrentSettings().KnowledgeRoot
+	root := knowledge.Root()
 	// Ahead of the store's own open, which reports the ENOENT of a path the
 	// operator never named: a store is a git repo with a SCHEMA.md that nothing
 	// here produces, so a machine without one is a misconfiguration to state.
 	if fi, err := os.Stat(root); err != nil || !fi.IsDir() {
 		return fmt.Errorf("no knowledge store at %s — nothing to add a scope to", root)
 	}
-	// The sweep's own gate path, not a join of our own, so the directory this
-	// creates is the one the sweep checks.
-	truths := extract.TruthsDir()
+	truths := scope.TruthsDir()
 
 	var created []string
 	seen := map[string]bool{}

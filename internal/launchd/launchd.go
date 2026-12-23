@@ -396,6 +396,17 @@ func (d Domain) Print(label string) (output string, loaded bool, err error) {
 	return "", false, fmt.Errorf("launchctl print %s: %w: %s", target, runErr, strings.TrimSpace(string(out)))
 }
 
+// printNoDomain is `launchctl print`'s exit code for a domain that does not
+// exist, as gui/<uid> does not while that user has no login session.
+const printNoDomain = 112
+
+// NoDomain reports whether a Print error means the job's domain does not
+// exist, so launchd cannot be holding the job.
+func NoDomain(err error) bool {
+	var exit *exec.ExitError
+	return errors.As(err, &exit) && exit.ExitCode() == printNoDomain
+}
+
 // Job is the run state launchd reports for a loaded job. All three exit
 // fields are empty for a job that has never exited; a job killed by a signal
 // or by the kernel has no exit code, only the field naming what ended it.

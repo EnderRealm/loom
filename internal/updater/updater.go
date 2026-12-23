@@ -32,7 +32,6 @@ import (
 	"time"
 
 	"loom/internal/config"
-	"loom/internal/extract"
 	"loom/internal/launchd"
 	"loom/internal/version"
 	"loom/transport/receiver"
@@ -45,6 +44,10 @@ const AgentLabel = "com.loom.updater"
 // SummarizerLabel is duplicated here from cmd/loom/cmd/install.go so
 // the updater package doesn't pull in cobra. Keep these in sync.
 const SummarizerLabel = "com.loom.summarizer"
+
+// ExtractorLabel is the launchd label of the knowledge extraction daemon that
+// earlier releases installed and this one has no component for.
+const ExtractorLabel = "com.loom.extractor"
 
 // DefaultIntervalMinutes is the poll cadence. 5 minutes matches the
 // ghostwheel deployer; gives near-real-time deploys without hammering
@@ -88,9 +91,7 @@ func Daemon(ctx context.Context) error {
 
 	// One immediate tick on startup so a freshly-installed updater
 	// doesn't sit idle for the full interval before its first check.
-	if err := Tick(ctx); err != nil {
-		log.Printf("tick: %v", err)
-	}
+	pass(ctx)
 
 	t := time.NewTicker(interval)
 	defer t.Stop()
@@ -100,11 +101,54 @@ func Daemon(ctx context.Context) error {
 			log.Printf("updater shutdown requested")
 			return nil
 		case <-t.C:
-			if err := Tick(ctx); err != nil {
-				log.Printf("tick: %v", err)
-			}
+			pass(ctx)
 		}
 	}
+}
+
+// pass is one round of the daemon loop. Neither step's failure ends the
+// daemon: each is logged and tried again on the next pass.
+func pass(ctx context.Context) {
+	if err := removeExtractor(); err != nil {
+		log.Printf("remove %s: %v", ExtractorLabel, err)
+	}
+	if err := Tick(ctx); err != nil {
+		log.Printf("tick: %v", err)
+	}
+}
+
+// removeExtractor boots out the retired extractor job and removes its plist.
+// It runs in the daemon loop and not in reBootstrapAgents because the update
+// to the first release without the extractor is executed by the previous
+// release's updater; the restarted daemon is the first code of this one to run.
+// It looks in the user domain whichever domain this updater runs in: the
+// extractor was only ever a LaunchAgent, and a system-domain updater runs as
+// the user who may still have it.
+//
+// The job is looked for in launchd as well as on disk, since launchd keeps a
+// job whose plist is gone until logout. The plist of a job launchd could not
+// report on stays, so the next pass finds it again. With nobody logged in there
+// is no gui domain to hold the job, and the plist alone is removed so the next
+// login does not load it.
+func removeExtractor() error {
+	plist, err := launchd.User.PlistPath(ExtractorLabel)
+	if err != nil {
+		return err
+	}
+	_, loaded, err := launchd.User.Print(ExtractorLabel)
+	if err != nil && !launchd.NoDomain(err) {
+		return err
+	}
+	if loaded {
+		err = launchd.User.Uninstall(ExtractorLabel)
+	} else if err = os.Remove(plist); os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	log.Printf("removed %s: this release has no extractor", ExtractorLabel)
+	return nil
 }
 
 // Tick performs one check + (if a newer release is available) download +
@@ -148,7 +192,6 @@ var workerComponents = []struct {
 	{shipper.AgentLabel, "shipper"},
 	{receiver.AgentLabel, "receiver"},
 	{SummarizerLabel, "summarizer"},
-	{extract.AgentLabel, "extractor"},
 }
 
 // reBootstrapAgents reinstalls every loaded loom agent under the freshly

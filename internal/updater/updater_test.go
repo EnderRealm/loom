@@ -586,3 +586,150 @@ func TestReBootstrapAgentsSystemDomain(t *testing.T) {
 		}
 	}
 }
+
+// extractorLaunchctl answers print and bootout for the extractor alone, out of
+// the state directory beside it: loaded marks the job as held, and a print.exit
+// or bootout.exit file makes that subcommand fail with the code in it.
+const extractorLaunchctl = `#!/bin/sh
+s="${0%/*}/state"
+case "$2" in gui/*/com.loom.extractor) ;; *) echo "unexpected target $2" >&2; exit 64 ;; esac
+if [ -f "$s/$1.exit" ]; then
+	read -r code < "$s/$1.exit"
+	echo "$1 is broken" >&2
+	exit "$code"
+fi
+[ -f "$s/loaded" ] || { echo "Could not find service" >&2; exit 113; }
+[ "$1" = bootout ] && /bin/rm "$s/loaded"
+exit 0
+`
+
+// extractorHost is a machine an earlier release's extractor may be left on.
+type extractorHost struct{ plist, state string }
+
+func newExtractorHost(t *testing.T, plist, loaded bool) extractorHost {
+	t.Helper()
+	home, bin := t.TempDir(), t.TempDir()
+	h := extractorHost{
+		plist: filepath.Join(home, "Library", "LaunchAgents", ExtractorLabel+".plist"),
+		state: filepath.Join(bin, "state"),
+	}
+	for _, dir := range []string{filepath.Dir(h.plist), h.state} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(bin, "launchctl"), []byte(extractorLaunchctl), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", bin)
+	if plist {
+		h.put(t, h.plist, "<plist/>")
+	}
+	if loaded {
+		h.put(t, h.job(), "")
+	}
+	return h
+}
+
+func (h extractorHost) job() string { return filepath.Join(h.state, "loaded") }
+
+func (h extractorHost) put(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(body+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// fail makes a launchctl subcommand exit with code until the returned func runs.
+func (h extractorHost) fail(t *testing.T, subcommand, code string) func() {
+	t.Helper()
+	path := filepath.Join(h.state, subcommand+".exit")
+	h.put(t, path, code)
+	return func() {
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// want asserts which halves of the job are left.
+func (h extractorHost) want(t *testing.T, plist, loaded bool) {
+	t.Helper()
+	exists := func(path string) bool { _, err := os.Stat(path); return err == nil }
+	if p, l := exists(h.plist), exists(h.job()); p != plist || l != loaded {
+		t.Fatalf("plist present = %v, job loaded = %v; want %v, %v", p, l, plist, loaded)
+	}
+}
+
+// TestDaemonRemovesTheExtractorJob: the first pass of an updated machine's
+// daemon removes what an earlier release installed, whichever halves of the job
+// are left and whichever domain the updater runs in, and a pass with nothing
+// left is silent.
+func TestDaemonRemovesTheExtractorJob(t *testing.T) {
+	for _, domain := range []string{"", launchd.SystemDomain} {
+		for _, tc := range []struct {
+			name          string
+			plist, loaded bool
+			noDomain      bool
+		}{
+			{name: "installed and loaded", plist: true, loaded: true},
+			{name: "plist without a job", plist: true},
+			{name: "job without a plist", loaded: true},
+			{name: "nobody logged in", plist: true, noDomain: true},
+		} {
+			t.Run(tc.name+"/"+domain, func(t *testing.T) {
+				installEnv(t, "1.2.0", fakeSource{tag: "v1.2.0"}, nil)
+				t.Setenv(launchd.DomainEnv, domain)
+				h := newExtractorHost(t, tc.plist, tc.loaded)
+				if tc.noDomain {
+					h.fail(t, "print", "112")
+					h.fail(t, "bootout", "112")
+				}
+				logs := captureLog(t)
+				ctx, cancel := context.WithCancel(context.Background())
+				cancel()
+
+				if err := Daemon(ctx); err != nil {
+					t.Fatal(err)
+				}
+				h.want(t, false, false)
+				if !strings.Contains(logs.String(), "removed "+ExtractorLabel) {
+					t.Errorf("log does not name what was removed:\n%s", logs.String())
+				}
+
+				logs.Reset()
+				pass(context.Background())
+				if strings.Contains(logs.String(), ExtractorLabel) {
+					t.Errorf("a pass with nothing to remove logged:\n%s", logs.String())
+				}
+			})
+		}
+	}
+}
+
+// A removal that fails is logged, keeps the plist of a job that may still be
+// loaded, leaves the update check of the same pass to run, and is tried again on
+// the next.
+func TestExtractorRemovalFailureIsRetried(t *testing.T) {
+	for _, subcommand := range []string{"print", "bootout"} {
+		t.Run(subcommand, func(t *testing.T) {
+			installEnv(t, "1.2.0", fakeSource{tag: "v1.2.0"}, nil)
+			h := newExtractorHost(t, true, true)
+			repair := h.fail(t, subcommand, "5")
+			logs := captureLog(t)
+
+			pass(context.Background())
+			h.want(t, true, true)
+			for _, want := range []string{"remove " + ExtractorLabel + ": ", subcommand + " is broken", "up to date"} {
+				if !strings.Contains(logs.String(), want) {
+					t.Errorf("log missing %q:\n%s", want, logs.String())
+				}
+			}
+
+			repair()
+			pass(context.Background())
+			h.want(t, false, false)
+		})
+	}
+}

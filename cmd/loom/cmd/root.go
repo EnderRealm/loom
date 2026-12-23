@@ -27,7 +27,6 @@ Interactive:
 
 Knowledge:
   relevant --for-ticket <id>   Rank stored truths/decisions relevant to a ticket
-  retrospect <id>              Extract candidates from the sessions that closed a ticket
   synthesis-input --project <name> --since <window>
                                A project's new, done and edited tickets and the
                                  sessions behind them, as JSON
@@ -37,8 +36,8 @@ Knowledge:
                                  tickets, dormancy — from summaries.db
   knowledge write              Apply one JSON write plan (stdin) to the knowledge
                                  store, committing what it touched
-  knowledge scope add <name>   Create truths/<name>/ so that project's sessions
-                                 are extracted rather than skipped
+  knowledge scope add <name>   Create truths/<name>/ so that project has a scope
+                                 in the store and a project-state row
   knowledge dupes [--no-judge] Report truth candidates that look like the same
                                  truth (read-only)
 
