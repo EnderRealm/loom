@@ -138,10 +138,10 @@ func (m activityModel) lines(width int) []string {
 	created := len(m.tickets.Created)
 	closed := len(m.tickets.Closed)
 	repos := len(av.Repos)
-	// Only claim a quiet window when the ticket store was actually readable;
-	// an unresolved store leaves created/closed at 0 without proving it.
+	// Only claim a quiet window when the ticket store was actually readable
+	// and read in full; short of either, created/closed at 0 prove nothing.
 	if repos == 0 && len(av.Sessions) == 0 && len(av.Commits) == 0 &&
-		created == 0 && closed == 0 && m.tickets.Available {
+		created == 0 && closed == 0 && m.tickets.Available && m.tickets.Complete {
 		add(StyleDim.Render("  no activity in the last 24 hours"))
 		return out
 	}
@@ -160,12 +160,16 @@ func (m activityModel) summaryLine(repos, sessions, commits, created, closed int
 		return lipgloss.NewStyle().Foreground(colorWhite).Render(itoa(n))
 	}
 	dot := StyleDim.Render(" · ")
+	tickets := StyleDim.Render("tickets unavailable")
+	if m.tickets.Available {
+		tickets = StyleDim.Render("tickets ") +
+			StyleAccent.Render("+"+itoa(created)) + StyleDim.Render("/") +
+			StyleSuccess.Render("✓"+itoa(closed))
+	}
 	return num(repos) + StyleDim.Render(" repos") + dot +
 		num(sessions) + StyleDim.Render(" sessions") + dot +
 		num(commits) + StyleDim.Render(" commits") + dot +
-		StyleDim.Render("tickets ") +
-		StyleAccent.Render("+"+itoa(created)) + StyleDim.Render("/") +
-		StyleSuccess.Render("✓"+itoa(closed))
+		tickets
 }
 
 func (m activityModel) repoSection(width int) []string {

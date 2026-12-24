@@ -10,6 +10,7 @@ import (
 
 	"loom/internal/config"
 	"loom/internal/knowledge"
+	"loom/internal/tkclient"
 )
 
 var relevantForTicket string
@@ -27,12 +28,7 @@ var relevantCmd = &cobra.Command{
 			return fmt.Errorf("--for-ticket is required")
 		}
 
-		centralRoot, err := config.CentralStoreRoot()
-		if err != nil {
-			return err
-		}
-		store := ticket.NewMultiStore(filepath.Join(centralRoot, "tickets"))
-		t, err := store.Get(relevantForTicket)
+		t, err := loadTicket(relevantForTicket)
 		if err != nil {
 			return err
 		}
@@ -68,6 +64,29 @@ var relevantCmd = &cobra.Command{
 		fmt.Print(b.String())
 		return nil
 	},
+}
+
+// loadTicket reads one ticket from the tk server on a machine in tk's hosted
+// mode, else from the local central store. A server that cannot answer, or a
+// store that is not there, is an error saying so, never the one a missing
+// ticket gives.
+func loadTicket(id string) (*ticket.Ticket, error) {
+	server, err := config.HostedTickets()
+	if err != nil {
+		return nil, err
+	}
+	if server.URL != "" {
+		client, err := tkclient.New(server)
+		if err != nil {
+			return nil, err
+		}
+		return client.Show(id)
+	}
+	dir, err := config.CentralTicketsDir()
+	if err != nil {
+		return nil, err
+	}
+	return ticket.NewMultiStore(dir).Get(id)
 }
 
 // relPath renders an artifact path relative to the knowledge root, falling

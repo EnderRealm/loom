@@ -12,6 +12,7 @@ import (
 
 	"loom/internal/config"
 	"loom/internal/summaries"
+	"loom/internal/tkclient"
 	"loom/transport/cursor"
 
 	"github.com/EnderRealm/ticket/v8/pkg/ticket"
@@ -39,6 +40,9 @@ type Project struct {
 	PendingCount int
 	Sessions     []Session
 	Tickets      *TicketSummary
+	// TicketsErr is why no project's tickets could be read, so a nil Tickets
+	// beside it is unknown rather than a project with none.
+	TicketsErr error
 
 	// Summary metrics rolled up from ~/.loom/summaries.db. Zero when the
 	// summarizer hasn't run yet for this project's sessions.
@@ -69,14 +73,16 @@ type Session struct {
 	Summary *summaries.SessionMetrics
 }
 
-// TicketSummary is the rollup for one project's namespace in the central
-// ticket store, filtered out of the one snapshot every ticket read shares.
+// TicketSummary is the rollup for one project's namespace in the ticket
+// store, filtered out of the one snapshot every ticket read shares.
 // Complete is false when that snapshot could not account for every ticket in
 // the store — an unreadable file, a catalogued namespace with no directory —
 // in which case tk derives no epic as done or closed anywhere, and Diagnostics
 // says why, one line per cause. The lines follow tk's project-view rule: every
 // skip that degrades the epics, from whichever namespace, plus this
-// namespace's own.
+// namespace's own. A tk server renders its skips to text, which carries no
+// kind to filter on, so there the lines are all of them. Dir is empty there
+// too: no local directory holds the namespace.
 type TicketSummary struct {
 	ProjectName string
 	Dir         string
@@ -300,10 +306,10 @@ func LoadProjects() ([]Project, error) {
 		return nil, err
 	}
 
-	// One reading of the central store for every project: an epic's status is
+	// One reading of the ticket store for every project: an epic's status is
 	// derived from children in every namespace, so per-project reads could
 	// disagree with each other and with the activity view.
-	snap, _ := LoadTicketSnapshot()
+	snap, ticketsErr := LoadTicketSnapshot()
 
 	out := make([]Project, 0, len(projects))
 	for _, p := range projects {
@@ -313,7 +319,7 @@ func LoadProjects() ([]Project, error) {
 		sort.Strings(p.Agents)
 		sort.Strings(p.Worktrees)
 		sort.Strings(p.Slugs)
-		p.Tickets = ticketSummaryFrom(snap, p.Path)
+		p.Tickets, p.TicketsErr = ticketSummaryFrom(snap, p.Path), ticketsErr
 		attachSummary(p, summary)
 		out = append(out, *p)
 	}
@@ -563,54 +569,123 @@ func walkAgentSlugSessions(root string, fn func(agent, slug, sid, path string, i
 	return nil
 }
 
-// LoadTicketSnapshot reads every namespace of the central tk store once, under
-// the store's shared lock. It is the one read behind every ticket view loom
-// renders: the snapshot carries each epic's status and Completed already
-// derived from its children across all namespaces, so a project rollup and the
-// all-project activity built from the same snapshot cannot report an epic
-// differently. Unlike List, it warns nothing to stderr — the TUI owns the
-// terminal, and the incompleteness travels in the snapshot's skips instead.
-func LoadTicketSnapshot() (*ticket.Snapshot, error) {
-	centralRoot, err := config.CentralStoreRoot()
+// TicketSnapshot is one reading of every ticket in every namespace, from the
+// local central store or, on a machine in tk's hosted mode, from its tk
+// server. Complete is false while tk could not account for every ticket, and
+// Diagnostics says why. Namespaces is every namespace read in full.
+type TicketSnapshot struct {
+	Tickets     []*ticket.Ticket
+	Complete    bool
+	Namespaces  []string
+	Diagnostics []string
+
+	skips  []ticket.FileSkip // a local reading's, which Diagnostics renders
+	hosted bool
+}
+
+// LoadTicketSnapshot reads every namespace of the tk store once. It is the one
+// read behind every ticket view loom renders: the snapshot carries each epic's
+// status and Completed already derived from its children across all
+// namespaces, so a project rollup and the all-project activity built from the
+// same snapshot cannot report an epic differently. It warns nothing to stderr
+// — the TUI owns the terminal, and the incompleteness travels in the snapshot
+// instead. Tickets read from a tk server carry no body or notes.
+func LoadTicketSnapshot() (*TicketSnapshot, error) {
+	return readTicketSnapshot(false)
+}
+
+// readTicketSnapshot is LoadTicketSnapshot, with the bodies and notes when
+// full is set. A local reading always has them.
+func readTicketSnapshot(full bool) (*TicketSnapshot, error) {
+	server, err := config.HostedTickets()
 	if err != nil {
 		return nil, err
 	}
-	return ticket.NewMultiStore(filepath.Join(centralRoot, "tickets")).Snapshot()
+	if server.URL != "" {
+		client, err := tkclient.New(server)
+		if err != nil {
+			return nil, err
+		}
+		g, err := client.Graph(full)
+		if err != nil {
+			return nil, err
+		}
+		return &TicketSnapshot{
+			Tickets:     g.Tickets,
+			Complete:    g.Complete,
+			Namespaces:  g.Namespaces,
+			Diagnostics: g.Diagnostics,
+			hosted:      true,
+		}, nil
+	}
+	dir, err := config.CentralTicketsDir()
+	if err != nil {
+		return nil, err
+	}
+	snap, err := ticket.NewMultiStore(dir).Snapshot()
+	if err != nil {
+		return nil, err
+	}
+	return &TicketSnapshot{
+		Tickets:     snap.Tickets,
+		Complete:    snap.Complete,
+		Namespaces:  snap.Namespaces(),
+		Diagnostics: snap.Diagnostics(),
+		skips:       snap.Skips,
+	}, nil
 }
 
-// ticketSummaryFrom resolves projectPath to its namespace via
-// ticket.ResolveStoreForRepo and rolls that namespace's slice of the snapshot
-// into a summary. Returns nil without a snapshot, when the project can't be
-// resolved (no config entry, no git remote, unresolvable path) or when the
-// namespace holds no tickets. IDs stay qualified; ticketIDSuffix strips them
-// for display.
-func ticketSummaryFrom(snap *ticket.Snapshot, projectPath string) *TicketSummary {
-	if snap == nil || projectPath == "" {
-		return nil
+// namespaceFor resolves a project's checkout to its tk namespace and, for a
+// local store, the directory holding it. "" when nothing resolves.
+func (snap *TicketSnapshot) namespaceFor(projectPath string) (ns, dir string) {
+	if snap.hosted {
+		ns, _ = tkclient.ProjectForRepo(projectPath)
+		return ns, ""
 	}
 	store, _, err := ticket.ResolveStoreForRepo(projectPath)
 	if err != nil || store == nil {
+		return "", ""
+	}
+	return store.Project, store.Dir
+}
+
+// ticketSummaryFrom resolves projectPath to its namespace and rolls that
+// namespace's slice of the snapshot into a summary. Returns nil without a
+// snapshot, when the project can't be resolved (no config entry, no git
+// remote, unresolvable path) or when the namespace holds no tickets. An
+// incomplete snapshot cannot say a namespace holds none, so there the summary
+// is an empty one carrying the diagnostics. IDs stay qualified; ticketIDSuffix
+// strips them for display.
+func ticketSummaryFrom(snap *TicketSnapshot, projectPath string) *TicketSummary {
+	if snap == nil || projectPath == "" {
+		return nil
+	}
+	project, dir := snap.namespaceFor(projectPath)
+	if project == "" {
 		return nil
 	}
 	var tickets []*ticket.Ticket
 	for _, t := range snap.Tickets {
-		if ns, _ := ticket.ParseNamespacedID(t.ID); ns == store.Project {
+		if ns, _ := ticket.ParseNamespacedID(t.ID); ns == project {
 			tickets = append(tickets, t)
 		}
 	}
-	if len(tickets) == 0 {
+	if len(tickets) == 0 && snap.Complete {
 		return nil
 	}
 	s := &TicketSummary{
-		ProjectName: store.Project,
-		Dir:         store.Dir,
+		ProjectName: project,
+		Dir:         dir,
 		Status:      map[string]int{},
 		Type:        map[string]int{},
 		Priority:    map[int]int{},
 		Complete:    snap.Complete,
 	}
-	for _, skip := range snap.Skips {
-		if skip.Kind.DegradesEpicStatus() || skip.Project == store.Project {
+	if snap.hosted {
+		s.Diagnostics = snap.Diagnostics
+	}
+	for _, skip := range snap.skips {
+		if skip.Kind.DegradesEpicStatus() || skip.Project == project {
 			s.Diagnostics = append(s.Diagnostics, skipLine(skip))
 		}
 	}
@@ -662,13 +737,13 @@ func skipLine(skip ticket.FileSkip) string {
 }
 
 // TicketActivity is the rolling-window rollup of tickets created and closed
-// across every namespace in the central tk store, newest-first. Available is
-// false when the store couldn't be resolved, so the screen can distinguish a
-// genuinely quiet window from a missing store. Complete and Diagnostics carry
-// the snapshot's own account of what it could not read (see TicketSummary);
-// Namespaces is every namespace it read in full, Root's `_root` among them
-// when the catalog activates it — a Root ticket needs no repository or
-// session to appear here.
+// across every namespace in the tk store, newest-first. Available is false
+// when the store or the tk server couldn't be read, so the screen can
+// distinguish a genuinely quiet window from a missing store. Complete and
+// Diagnostics carry the snapshot's own account of what it could not read (see
+// TicketSummary); Namespaces is every namespace it read in full, Root's
+// `_root` among them when the catalog activates it — a Root ticket needs no
+// repository or session to appear here.
 type TicketActivity struct {
 	Since       time.Time
 	Available   bool
@@ -689,8 +764,8 @@ type TicketChange struct {
 	When    time.Time
 }
 
-// LoadTicketActivity reads every ticket across all namespaces in the central
-// tk store and buckets them by Created/Completed within [now-window, now).
+// LoadTicketActivity reads every ticket across all namespaces in the tk
+// store and buckets them by Created/Completed within [now-window, now).
 // Completed is tk's authoritative close timestamp (zero for non-terminal
 // tickets; for an epic, derived from its latest child). Resilient: an
 // unresolvable store yields an empty rollup rather than failing the whole
@@ -706,11 +781,11 @@ func LoadTicketActivity(window time.Duration) TicketActivity {
 
 // ticketActivityFrom is LoadTicketActivity over a snapshot the caller already
 // holds, so one reading can feed both this and the per-project summaries.
-func ticketActivityFrom(snap *ticket.Snapshot, since time.Time) TicketActivity {
+func ticketActivityFrom(snap *TicketSnapshot, since time.Time) TicketActivity {
 	ta := bucketTicketActivity(snap.Tickets, since)
 	ta.Complete = snap.Complete
-	ta.Diagnostics = snap.Diagnostics()
-	ta.Namespaces = snap.Namespaces()
+	ta.Diagnostics = snap.Diagnostics
+	ta.Namespaces = snap.Namespaces
 	return ta
 }
 

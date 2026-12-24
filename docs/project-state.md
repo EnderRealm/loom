@@ -60,7 +60,8 @@ Attribution is `synthesis-input`'s:
 
 - A **ticket** belongs to its id's namespace.
 - A **session** belongs to the namespace its checkout resolves to through tk
-  (`ticket.CentralStoreForRepo`: configured path, git remote, directory name).
+  (`ticket.CentralStoreForRepo`: configured path, git remote, directory name; in
+  tk's hosted mode, `tkclient.ProjectForRepo` applies the same rules).
   Claude subagent sessions are folded into their parent and not counted apart.
 - A **commit** belongs to the namespace its `[<id>]` marker names, else to its
   session's. The marker wins because it survives a commit made from another

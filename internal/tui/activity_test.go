@@ -38,7 +38,7 @@ func TestActivityViewStates(t *testing.T) {
 
 	// Available DB, readable tk store, but a genuinely quiet window.
 	m.setData(&summaries.ActivityView{Available: true, Since: time.Now().Add(-24 * time.Hour)},
-		TicketActivity{Available: true})
+		TicketActivity{Available: true, Complete: true})
 	if !strings.Contains(m.view(), "no activity") {
 		t.Errorf("empty view should report no activity")
 	}

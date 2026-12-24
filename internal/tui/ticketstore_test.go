@@ -94,13 +94,23 @@ func setStatus(t *testing.T, ms *ticket.MultiStore, id string, status ticket.Sta
 	}
 }
 
-func mustSnapshot(t *testing.T) *ticket.Snapshot {
+func mustSnapshot(t *testing.T) *TicketSnapshot {
 	t.Helper()
 	snap, err := LoadTicketSnapshot()
 	if err != nil {
 		t.Fatalf("LoadTicketSnapshot: %v", err)
 	}
 	return snap
+}
+
+// Get is the ticket with exactly this qualified ID.
+func (snap *TicketSnapshot) Get(id string) (*ticket.Ticket, bool) {
+	for _, tk := range snap.Tickets {
+		if tk.ID == id {
+			return tk, true
+		}
+	}
+	return nil, false
 }
 
 func findChange(cs []TicketChange, id string) (TicketChange, bool) {

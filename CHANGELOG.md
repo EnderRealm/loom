@@ -44,6 +44,14 @@ versioning follows [SemVer](https://semver.org/spec/v2.0.0.html).
   could not be read. The uncaptured count now reads each agent concurrently
   and runs beside the sync health, so the object still prints in under two
   seconds on a machine with ~3,000 sessions.
+- On a machine whose `~/.ticket/config.yaml` names tk's `server`, the TUI,
+  `loom dev` and `loom relevant` read tickets from that tk server over HTTP
+  with tk's token file, and need no local ticket store. `loom synthesis-input`
+  and `loom project-state` attribute sessions to projects there without one.
+  Without the key, or under `TK_STORE_ROOT`, tickets are read locally as
+  before. `loom relevant` reports a server that cannot answer differently from
+  a ticket that does not exist. See "Where ticket context comes from" in the
+  README.
 
 ### Changed
 
@@ -51,6 +59,13 @@ versioning follows [SemVer](https://semver.org/spec/v2.0.0.html).
   every interface, so its plaintext port is reachable only from the server and
   remote shippers come in through the TLS terminator. `receiver_addr` and
   `--addr` still override it.
+- Tickets that cannot be read show as unavailable in the dashboard, and with
+  the reason in a project's detail and `loom dev`, where they read as a
+  project with no tickets. That includes a machine where tk is not configured
+  or its central store's directory is gone, which `loom relevant` now reports
+  too rather than calling the ticket missing. A project or activity window
+  with nothing in it while tk could read only part of its store shows as
+  incomplete rather than empty.
 - The release workflow runs `go test ./...` before GoReleaser, so a tag whose
   tests fail publishes no release. The three `internal/escapes` fixture tests
   that read the operator's tk store and project checkouts are skipped there.

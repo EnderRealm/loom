@@ -14,7 +14,9 @@ import (
 
 	"github.com/EnderRealm/ticket/v8/pkg/ticket"
 
+	"loom/internal/config"
 	"loom/internal/summaries"
+	"loom/internal/tkclient"
 )
 
 // The signals a ticket carries into synthesis. A ticket created and closed in
@@ -241,10 +243,24 @@ func Build(project string, since, until time.Time, diag io.Writer) (*Input, erro
 // same resolution tk and the dashboard use (ticket.ResolveStoreForRepo wraps
 // it): a configured path, the git remote, then the directory name. "" when it
 // resolves to no project. A relative path would resolve against this
-// process's directory rather than the session's, so it resolves to nothing.
+// process's directory rather than the session's, so it resolves to nothing. In
+// tk's hosted mode the same rules run without the local store the library's
+// resolution ends in.
 func namespaceFor(diag io.Writer, cwd string) string {
 	if !filepath.IsAbs(cwd) {
 		return ""
+	}
+	server, err := config.HostedTickets()
+	if err != nil {
+		fmt.Fprintf(diag, "resolve %s: %v — not attributed\n", cwd, err)
+		return ""
+	}
+	if server.URL != "" {
+		ns, err := tkclient.ProjectForRepo(cwd)
+		if err != nil {
+			fmt.Fprintf(diag, "resolve %s: %v — not attributed\n", cwd, err)
+		}
+		return ns
 	}
 	store, _, ok, err := ticket.CentralStoreForRepo(cwd)
 	if err != nil {

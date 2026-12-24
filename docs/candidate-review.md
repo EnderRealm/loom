@@ -32,7 +32,9 @@ everyone's backlog.
    title is ranked against every ticket in its scope's tk namespace — done and
    closed included, so a defect already fixed or already refused is seen — with
    the same `ticket.Search` ranking `tk search` prints, read through the library
-   because `tk search` has no structured output. The top five are shown. A
+   because `tk search` has no structured output. In tk's hosted mode the tickets
+   come from the tk server (README, "Where ticket context comes from"). The top
+   five are shown. A
    check that cannot run opens nothing; a tk read that skipped files says so in
    the chooser rather than presenting a partial check as a complete one.
 2. **Choose.** Row 0 files a new ticket; each match row adds a note to that

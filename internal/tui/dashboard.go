@@ -359,7 +359,12 @@ func (m dashboardModel) renderRow(p Project, selected bool) string {
 	pendCell := padRightBg(pending, colPending, bg)
 
 	var tickets string
-	if p.Tickets != nil {
+	if p.TicketsErr != nil {
+		tickets = selBg.Foreground(colorWarning).Render("unavailable")
+	} else if p.Tickets != nil && p.Tickets.Total == 0 {
+		// A summary with nothing in it is only ever an incomplete read's.
+		tickets = selBg.Foreground(colorWarning).Render("incomplete")
+	} else if p.Tickets != nil {
 		open := p.Tickets.Status["open"] + p.Tickets.Status["testing"] + p.Tickets.Status["ready"]
 		tickets = selBg.Foreground(colorWhite).Render(fmt.Sprintf("%d", p.Tickets.Total)) +
 			selBg.Foreground(colorMuted).Render(fmt.Sprintf(" (%d open)", open))

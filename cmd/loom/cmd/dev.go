@@ -102,7 +102,11 @@ var devCmd = &cobra.Command{
 		}
 		var ready []readyRow
 		nameWidth = 0
+		var ticketsErr error
 		for _, p := range projects {
+			if p.TicketsErr != nil {
+				ticketsErr = p.TicketsErr
+			}
 			if p.Tickets == nil {
 				continue
 			}
@@ -113,7 +117,9 @@ var devCmd = &cobra.Command{
 				}
 			}
 		}
-		if len(ready) == 0 {
+		if ticketsErr != nil {
+			fmt.Println("  " + tui.StyleWarning.Render("unavailable: "+ticketsErr.Error()))
+		} else if len(ready) == 0 {
 			fmt.Println("  " + tui.StyleDim.Render("none"))
 		} else {
 			for _, r := range ready {

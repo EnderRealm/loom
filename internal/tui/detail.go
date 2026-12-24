@@ -100,7 +100,9 @@ func (m detailModel) view() string {
 	// Tickets section.
 	b.WriteString(StyleSection.Render("TICKETS"))
 	b.WriteString("\n")
-	if p.Tickets == nil {
+	if p.TicketsErr != nil {
+		b.WriteString(StyleWarning.Render("  tickets unavailable: " + sanitize(p.TicketsErr.Error())))
+	} else if p.Tickets == nil {
 		b.WriteString(StyleDim.Render("  no tickets found for this project"))
 	} else {
 		t := p.Tickets

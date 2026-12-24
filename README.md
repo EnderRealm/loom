@@ -35,6 +35,8 @@ loom/
     parse/                             # session-transcript parsers + sqlite store
     scope/                             # which knowledge scope a session belongs to
     summarize/                         # received → summaries.db sweep
+    tkclient/                          # read-only client of a tk server (hosted mode)
+    tktest/                            # test fixture: a cross-project tk store and a real tk server
     tui/                               # interactive dashboard
   transport/
     shipper/                           # client logic (capture, ship, daemon)
@@ -215,6 +217,26 @@ jq -c 'select(.class == "unattributable") | {ticket, reason}' ~/.loom/escapes.js
 - **The rate is introducing commits over commits.** `commits` counts every distinct loom commit in the slice reachable from HEAD in a registered repo, `introducing` how many of them introduced at least one attributed bug, and `rate` is their ratio. `credit` is the fractional sum beside it: 1 per single bug, 1/n per commit of a multi bug, so a commit that introduced several bugs counts once in `introducing` and several times in `credit`.
 - **Precision is printed with the rates.** The hand-labelled fixture (`internal/escapes/testdata/labels.jsonl`) is embedded in the binary; the precision line (`precision on fixture blame-stage singles`) scores the fixture bugs the blame stage classes `single`, before the loom join, against their labelled introducing commits, the same measure `TestPrecisionAgainstFixture` holds at 60% or better.
 - **Per-bug JSONL.** Every done bug is written once to `$LOOM_HOME/escapes.jsonl` (`--out` overrides) with its fix commits, blamed commits and line counts, and the matched session with its `/work` runs, so a wrong attribution can be debugged from the file. `--db` overrides the database read; one older than schema 8 is refused.
+
+---
+
+### Where ticket context comes from
+
+The TUI, `loom dev` and `loom relevant` read tickets from the tk central store on this machine (`central_root` in `~/.ticket/config.yaml`), or, on a machine in tk's hosted mode, from its tk server. `loom synthesis-input`, `loom project-state` and `loom escapes` read them through the `tk` CLI, which has to be a version with hosted mode; no tk release through v8.15.0 has it.
+
+```yaml
+# ~/.ticket/config.yaml
+server: https://tk.enderrealm.com
+server_token_file: /Users/you/.ticket/server-token   # the default
+projects:
+    loom:
+        path: /Users/you/code/loom
+```
+
+- **The setting is tk's own**, read by tk's rules: an `https` URL, or `http` to a loopback IP only, and a token file with no group or other permission bit. Without `server` nothing changes. With it, a `central_root` still in the file is never read, and a `server` or token loom cannot use is an error rather than a way back to the local store. `TK_STORE_ROOT` always means the local store it names.
+- **Reads only.** Loom calls `GET /api/graph` and `POST /api/ticket_show`. Filing a ticket candidate runs the `tk` CLI. A checkout resolves to its project on this machine: the registered path, then the origin remote's name, then the directory name.
+- **An outage is not an empty project.** While the server, or a local store, cannot be read, the dashboard's TICKETS column reads `unavailable`, a project's detail gives the reason, the activity view says `tk store unavailable` and `loom dev` prints the reason under ready tickets. A store tk could read only in part is shown as `incomplete`, with tk's diagnostics in the detail and activity views.
+- **`loom relevant` tells the two failures apart.** An ID no ticket has fails with `ticket not found: …`; a server that cannot answer fails with `tk server <url> is unreachable` or `is unavailable`.
 
 ---
 

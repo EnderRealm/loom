@@ -44,9 +44,10 @@ type ticketCheck struct {
 // candidate's title ranked against every ticket in its scope's namespace, done
 // and closed included, so a defect already fixed or already refused is seen
 // before it is filed again. It is the ranking `tk search` prints, read through
-// the library behind it rather than parsed back out of that table.
+// the library behind it rather than parsed back out of that table, over a full
+// read because the ranking counts bodies and notes.
 func checkTicketDuplicates(a Artifact) (ticketCheck, error) {
-	snap, err := LoadTicketSnapshot()
+	snap, err := readTicketSnapshot(true)
 	if err != nil {
 		return ticketCheck{}, err
 	}
@@ -66,7 +67,7 @@ func checkTicketDuplicates(a Artifact) (ticketCheck, error) {
 		})
 	}
 	if !snap.Complete {
-		check.incomplete = strings.Join(snap.Diagnostics(), "; ")
+		check.incomplete = strings.Join(snap.Diagnostics, "; ")
 	}
 	return check, nil
 }
