@@ -1,8 +1,10 @@
 package runreport
 
 import (
-	"os"
-	"path/filepath"
+	"context"
+	"database/sql"
+	"database/sql/driver"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -165,24 +167,100 @@ func TestSummariesBoundTheRange(t *testing.T) {
 	}
 }
 
+// queryLog is a driver.Connector recording every query its connections
+// prepare. countedConn exposes only the base driver.Conn methods, so
+// database/sql has no direct query path and must go through Prepare.
+type queryLog struct {
+	driver  driver.Driver
+	dsn     string
+	queries []string
+}
+
+func (l *queryLog) Connect(context.Context) (driver.Conn, error) {
+	conn, err := l.driver.Open(l.dsn)
+	if err != nil {
+		return nil, err
+	}
+	return countedConn{conn, l}, nil
+}
+
+func (l *queryLog) Driver() driver.Driver { return l.driver }
+
+type countedConn struct {
+	driver.Conn
+	log *queryLog
+}
+
+func (c countedConn) Prepare(query string) (driver.Stmt, error) {
+	c.log.queries = append(c.log.queries, query)
+	return c.Conn.Prepare(query)
+}
+
+// The list's budget is one read of a session's metered turns however many
+// recorded runs share the session. It is counted in queries, not time, so it
+// holds at any database size and machine load.
 func TestListSummariesWindowBudget(t *testing.T) {
-	home, err := os.UserHomeDir()
+	st, path := openStore(t)
+	const (
+		session  = "sess-shared-by-runs"
+		runCount = 4
+	)
+	begin := time.Date(2026, 9, 10, 10, 0, 0, 0, time.UTC)
+	sum := &summary.SessionSummary{
+		SessionID: session,
+		Agent:     summary.AgentClaude,
+		StartTime: begin,
+		EndTime:   begin.Add(runCount * 10 * time.Minute),
+	}
+	var lines []string
+	for i := range runCount {
+		ticket := fmt.Sprintf("loom/shared-session-%d", i)
+		start := begin.Add(time.Duration(i*10) * time.Minute)
+		end := start.Add(5 * time.Minute)
+		bounds := fmt.Sprintf(`"agent":"claude-code","session_id":"%s","started_at":"%s","ended_at":"%s","outcome":"completed"`,
+			session, start.Format(time.RFC3339), end.Format(time.RFC3339))
+		lines = append(lines,
+			fmt.Sprintf(`{"v":1,"kind":"run","run_id":"run-shared-%d","ticket":"%s","runtime":"claude-code",%s}`, i, ticket, bounds),
+			fmt.Sprintf(`{"v":1,"kind":"execution","execution_id":"root-shared-%d","run_id":"run-shared-%d","execution_kind":"root",%s}`, i, i, bounds),
+		)
+		sum.Turns = append(sum.Turns, summary.Turn{
+			Idx: i, UserMessage: workInvocation(ticket), StartedAt: start, EndedAt: end,
+			Model: claudeModel, InputTokens: 100, OutputTokens: 10,
+		})
+	}
+	importLines(t, st, lines...)
+	writeSession(t, st, sum)
+
+	table, err := pricing.Default()
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(home, ".loom", "summaries.db")
-	if _, err := os.Stat(path); os.IsNotExist(err) {
-		t.Skip("~/.loom/summaries.db is absent")
-	} else if err != nil {
+	log := &queryLog{driver: st.DB().Driver(), dsn: "file:" + path + "?mode=ro"}
+	db := sql.OpenDB(log)
+	defer db.Close()
+	rows, err := Summaries(db, table, begin, time.Time{})
+	if err != nil {
 		t.Fatal(err)
 	}
 
-	start := time.Now()
-	if _, err := ListSummaries(path, time.Now().Add(-30*24*time.Hour), time.Time{}); err != nil {
-		t.Fatal(err)
+	if len(rows) != runCount {
+		t.Fatalf("listed %d runs, want %d", len(rows), runCount)
 	}
-	if elapsed := time.Since(start); elapsed >= 2*time.Second {
-		t.Fatalf("ListSummaries took %s, want under 2s", elapsed)
+	for _, row := range rows {
+		if row.TotalTokens != 110 {
+			t.Errorf("%s tokens = %d, want 110 from its own turn of the shared session", row.RunID, row.TotalTokens)
+		}
+	}
+	// Resolving a run also reads its session's turns, once per run; only
+	// loadSession's read selects the usage columns.
+	loads := 0
+	for _, q := range log.queries {
+		if strings.Contains(q, "FROM turns") && strings.Contains(q, "cache_creation_1h_tokens") {
+			loads++
+		}
+	}
+	if loads != 1 {
+		t.Errorf("metered turns of the shared session read %d times for %d runs, want once", loads, runCount)
 	}
 }
 
