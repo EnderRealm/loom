@@ -33,8 +33,9 @@ type State struct {
 	LastNotifiedKind Kind            `json:"last_notified_kind,omitempty"`
 	LastNotifiedTS   time.Time       `json:"last_notified_ts,omitempty"`
 	PendingSessions  map[string]bool `json:"pending_sessions,omitempty"` // key: "<agent>/<session_id>"
-	// FailureActive is true when the most recent notification was a failure
-	// and we haven't yet fired "recovered". Used to gate the recovery notice.
+	// FailureActive is true when the most recent tick failed to reach the
+	// receiver, ship or capture. The caller sets it from the tick's outcome,
+	// whether or not a notification was enabled or delivered.
 	FailureActive bool `json:"failure_active,omitempty"`
 }
 
@@ -97,7 +98,7 @@ type Event struct {
 // a notification was actually emitted.
 //
 // Behavior:
-//   - Recovery fires iff FailureActive is true AND the caller picked Kind=Recovered.
+//   - Recovery fires iff the last notification delivered was a failure.
 //   - Failure events are suppressed if LastNotifiedKind==Kind AND we're still
 //     inside cooldown. Crossing to a different kind always fires.
 //   - Cooldown < 0 disables suppression (fire every tick).
@@ -108,7 +109,7 @@ func (s *State) Maybe(enabled bool, cooldown time.Duration, ev Event) (bool, err
 	if !enabled {
 		return false, nil
 	}
-	if ev.Kind == KindRecovered && !s.FailureActive {
+	if ev.Kind == KindRecovered && (s.LastNotifiedKind == "" || s.LastNotifiedKind == KindRecovered) {
 		return false, nil
 	}
 	if ev.Kind != KindRecovered &&
@@ -126,7 +127,6 @@ func (s *State) Maybe(enabled bool, cooldown time.Duration, ev Event) (bool, err
 
 	s.LastNotifiedKind = ev.Kind
 	s.LastNotifiedTS = ev.Now
-	s.FailureActive = ev.Kind != KindRecovered
 	return true, nil
 }
 

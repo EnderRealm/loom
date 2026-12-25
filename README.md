@@ -616,7 +616,7 @@ One object on stdout, for a program that must not parse the plain report. Times 
 | `sync.last_success` | Last tick that reached the receiver; null when none has. |
 | `sync.unshipped_sessions` | Staged sessions not fully shipped. |
 | `sync.uncaptured_sessions`, `sync.uncaptured_bytes` | Source sessions holding bytes not yet captured into staging, and those bytes: the figures on `loom shipper health`'s `uncaptured sessions:` line. Null when any agent's sessions could not be listed or any session read. |
-| `sync.failure_active` | Whether the last notification sent was a failure. It is set by sending one, so with `notify_on_failure` off it does not change. |
+| `sync.failure_active` | Whether the last tick failed: the receiver could not be reached, or a session failed to ship or capture. The next healthy tick clears it. It does not depend on a notification being enabled (`notify_on_failure`) or delivered. |
 | `sync.error` | What could not be read; the values it covers are null. |
 
 A reading that could not be taken is reported in the object, as an `error` beside a null or `unknown`, and the exit code stays 0. A non-zero exit means no object was printed.

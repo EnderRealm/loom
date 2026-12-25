@@ -230,6 +230,7 @@ func Once() {
 		})
 	}
 
+	state.FailureActive = healthErr != nil || counts.failed > 0 || counts.captureFailed > 0
 	if err := state.Save(); err != nil {
 		log.Printf("fail stage=notify-save err=%q", err)
 	}
@@ -917,7 +918,7 @@ func PrintHealth(w io.Writer) error {
 	}
 
 	if state.FailureActive {
-		fmt.Fprintln(w, "  failure active:       yes (next healthy tick will notify recovered)")
+		fmt.Fprintln(w, "  failure active:       yes (next healthy tick clears it)")
 	} else {
 		fmt.Fprintln(w, "  failure active:       no")
 	}

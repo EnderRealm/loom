@@ -134,6 +134,10 @@ versioning follows [SemVer](https://semver.org/spec/v2.0.0.html).
   cache-read or output count is stored with its usage unavailable (NULL)
   instead of counting the missing value as zero. An explicit zero is still a
   measured zero.
+- `sync.failure_active` in `loom status --json`, and `failure active:` in the
+  plain report, follow the last tick's outcome. They were set only by a
+  delivered notification, so with `notify_on_failure` off, or where `osascript`
+  fails, they stayed false through a receiver outage.
 
 ## [1.15.0] — 2026-11-25 — Machine-readable status
 
