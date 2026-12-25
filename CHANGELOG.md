@@ -107,6 +107,10 @@ versioning follows [SemVer](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Two loom processes that open a new `summaries.db` at the same moment both
+  succeed. One could stop with `database is locked (SQLITE_BUSY)`: SQLite does
+  not apply its busy timeout while a new database switches to WAL, so opening
+  now retries the switch for up to 5 seconds.
 - Knowledge-store commits from two loom processes wait for each other. They could
   meet on git's index lock, which left one decision uncommitted.
 - Filing a ticket candidate again after its archive failed finishes the archive,

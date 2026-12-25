@@ -37,13 +37,16 @@ func writeTreeFile(t *testing.T, path, content string) {
 	}
 }
 
+// appendToFile grows a file as the receiver does, in one append. Rewriting it
+// whole would leave it empty for a moment, which a running watch can fold.
 func appendToFile(t *testing.T, path, content string) {
 	t.Helper()
-	data, err := os.ReadFile(path)
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, append(data, content...), 0o644); err != nil {
+	defer f.Close()
+	if _, err := f.WriteString(content); err != nil {
 		t.Fatal(err)
 	}
 }

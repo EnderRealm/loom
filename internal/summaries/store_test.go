@@ -11,6 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
+
 	"loom/internal/parse/summary"
 )
 
@@ -30,6 +33,97 @@ func TestOpenFreshDB(t *testing.T) {
 	}
 	if v != "12" {
 		t.Errorf("schema_version: got %q, want %q", v, "12")
+	}
+}
+
+// TestOpenConcurrentFirstOpens has several openers create one database at once,
+// as a watch and a one-shot sweep starting together on a new machine do. Each
+// Open holds its own connection, and SQLite's locking keeps connections in one
+// process apart as it does processes.
+func TestOpenConcurrentFirstOpens(t *testing.T) {
+	const rounds, openers = 100, 2
+	dir := t.TempDir()
+	failed := 0
+	for round := range rounds {
+		path := filepath.Join(dir, strconv.Itoa(round)+".db")
+		start := make(chan struct{})
+		errs := make(chan error, openers)
+		for range openers {
+			go func() {
+				<-start
+				st, err := Open(path)
+				if err == nil {
+					err = st.Close()
+				}
+				errs <- err
+			}()
+		}
+		close(start)
+		for range openers {
+			if err := <-errs; err != nil {
+				failed++
+				t.Logf("round %d: %v", round, err)
+			}
+		}
+	}
+	if failed > 0 {
+		t.Errorf("%d of %d concurrent first opens failed", failed, rounds*openers)
+	}
+}
+
+// lockNewDB creates the database at path and holds its write lock before the
+// file is in WAL, the state a first opener passes through while it switches.
+func lockNewDB(t *testing.T, path string) (unlock func()) {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+path+"?_txlock=immediate")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { tx.Rollback() })
+	return func() { tx.Rollback() }
+}
+
+// TestOpenConcurrentWaitsForFirstOpener is the same meeting without the luck:
+// every opener arrives while the new file is locked, and all of them succeed
+// once it is released.
+func TestOpenConcurrentWaitsForFirstOpener(t *testing.T) {
+	const openers = 4
+	path := filepath.Join(t.TempDir(), "summaries.db")
+	time.AfterFunc(200*time.Millisecond, lockNewDB(t, path))
+	errs := make(chan error, openers)
+	for range openers {
+		go func() {
+			st, err := Open(path)
+			if err == nil {
+				err = st.Close()
+			}
+			errs <- err
+		}()
+	}
+	for range openers {
+		if err := <-errs; err != nil {
+			t.Errorf("Open: %v", err)
+		}
+	}
+}
+
+// TestOpenLockedNewDB bounds that wait: a lock nobody releases is still
+// reported as busy.
+func TestOpenLockedNewDB(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "summaries.db")
+	lockNewDB(t, path)
+	st, err := Open(path)
+	if err == nil {
+		st.Close()
+	}
+	var se *sqlite.Error
+	if !errors.As(err, &se) || se.Code() != sqlite3.SQLITE_BUSY {
+		t.Fatalf("Open: got %v, want SQLITE_BUSY", err)
 	}
 }
 

@@ -12,7 +12,8 @@ import (
 	"sync"
 	"time"
 
-	_ "modernc.org/sqlite"
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 
 	"loom/internal/parse/summary"
 )
@@ -49,6 +50,10 @@ type foldStamp struct {
 	folded bool
 }
 
+// busyTimeout is how long Open and the writes that follow it wait for another
+// connection's lock before returning SQLITE_BUSY.
+const busyTimeout = 5 * time.Second
+
 // Open opens (and migrates) the SQLite database at path. The file is created
 // if it doesn't exist. Concurrent writers from the same process share one
 // *Store; cross-process writers should still avoid stepping on each other.
@@ -58,17 +63,40 @@ func Open(path string) (*Store, error) {
 	// somewhere else; the escaped form is decoded by SQLite's URI parser.
 	dsn := "file:" + (&url.URL{Path: path}).EscapedPath() + "?_pragma=journal_mode(WAL)" +
 		"&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)" +
-		"&_pragma=busy_timeout(5000)"
+		"&_pragma=busy_timeout(" + strconv.FormatInt(busyTimeout.Milliseconds(), 10) + ")"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
+	if err := connect(db, busyTimeout); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("connect: %w", err)
+	}
 	if err := migrate(db); err != nil {
 		db.Close()
 		return nil, err
 	}
 	return &Store{db: db}, nil
+}
+
+// connect makes db's connection, which runs the DSN's pragmas, and retries for
+// up to timeout while another connection holds the lock. busy_timeout does not
+// cover the switch of a new database into WAL: SQLite reads the header and then
+// upgrades that read to a write, and an upgrade that finds another writer
+// returns SQLITE_BUSY without calling the busy handler. Two first opens at once
+// meet there.
+func connect(db *sql.DB, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for {
+		err := db.Ping()
+		var se *sqlite.Error
+		// The low byte is the primary code; the rest says which kind of busy.
+		if !errors.As(err, &se) || se.Code()&0xff != sqlite3.SQLITE_BUSY || time.Now().After(deadline) {
+			return err
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 // readOnlyDSN is the DSN the package's readers open path with. The path is
