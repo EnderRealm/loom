@@ -14,8 +14,8 @@ A scope exists when `truths/<scope>/` does. Two things read it:
 
 An artifact's scope is the directory it sits in; `internal/knowledge` never reads
 it from the frontmatter `scope:` key. A candidate carrying `scope_mismatch:` was
-filed under a scope other than the one it declares, and the TUI refuses to
-promote it while its `scope:` still disagrees with its directory. Move the file
+filed under a scope other than the one it declares, and promotion refuses
+it while its `scope:` still disagrees with its directory. Move the file
 or correct the declaration first; the promotion then drops the key.
 
 ## How a session resolves to a scope
@@ -102,7 +102,9 @@ project it was learned in and wins the tie-break against an equal-scoring truth
 from an unrelated one.
 
 A truth gets there from the knowledge TUI: select a validated truth and press
-`u`, in the list or the detail view. The gesture copies and links rather than
+`u`, in the list or the detail view. `loom knowledge review` makes the same copy as
+`copy_to_universal` and leaves the rewrite below to its caller
+([Knowledge review commands](knowledge-review.md)). The gesture copies and links rather than
 moves: the project truth stays where it is, byte-identical, as the verified
 instance the universal claim rests on. Its evidence paths are relative to that
 project's root and its verify commands run from there, so moving it would cut
@@ -123,8 +125,9 @@ under the same filename, with frontmatter rewritten:
   project truth's sibling from `truths/universal/`; entries already carrying a
   scope pass through.
 
-Once that commit has landed, `$VISUAL`/`$EDITOR` opens on the universal file,
-and what it writes is committed through the store as `e`'s edit is. A copy whose
+Once that commit has landed, `$VISUAL`/`$EDITOR` opens on a draft of the universal
+file, and what it writes is saved and committed as `e`'s edit is
+([Candidate review](candidate-review.md)). A copy whose
 commit did not land says so on the status line and opens no editor: the edit's
 commit would then record the universal file as an edit, folding the promotion
 into it. The rewrite is expected, not optional: a universal truth is abstracted

@@ -34,6 +34,13 @@ Knowledge:
                                Each knowledge scope's liveness — last and recent
                                  commits, sessions and ticket closes, open
                                  tickets, dormancy — from summaries.db
+  knowledge list [--scope <name>]... [--state <state>]...
+                               The store's artifacts and candidates, as JSON
+  knowledge show <ref>         One of them with its text, as JSON
+  knowledge duplicates <ref>   Tickets a ticket candidate may duplicate, as JSON
+  knowledge review             Apply one review decision (JSON on stdin):
+                                 validate, reject, restore, edit,
+                                 copy_to_universal or file
   knowledge write              Apply one JSON write plan (stdin) to the knowledge
                                  store, committing what it touched
   knowledge scope add <name>   Create truths/<name>/ so that project has a scope

@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -8,6 +9,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"loom/internal/knowledge/reviewtest"
 	"loom/internal/knowledge/store"
 )
 
@@ -110,7 +112,7 @@ func TestAnotherKeyWithdrawsAHeldQuit(t *testing.T) {
 // itself against a git store, so a promote that stopped counting its deferred
 // commit — leaving the quit free to kill it mid-git — fails here.
 func TestPromoteCountsItsPendingCommit(t *testing.T) {
-	_, art := seedGitCandidate(t)
+	_, art := reviewtest.SeedGitCandidate(t)
 
 	var m knowledgeModel
 	m.setArtifacts([]Artifact{art})
@@ -134,7 +136,7 @@ func TestPromoteCountsItsPendingCommit(t *testing.T) {
 // stopped counting its deferred commit would let q kill it mid-git with the
 // archive move already on disk.
 func TestRejectCountsItsPendingCommit(t *testing.T) {
-	_, art := seedGitCandidate(t)
+	_, art := reviewtest.SeedGitCandidate(t)
 
 	var m knowledgeModel
 	m.setArtifacts([]Artifact{art})
@@ -159,9 +161,14 @@ func TestRejectCountsItsPendingCommit(t *testing.T) {
 // has to cover it too.
 func TestEditCountsItsPendingCommit(t *testing.T) {
 	t.Setenv("VISUAL", "true")
+	t.Setenv("LOOM_HOME", t.TempDir())
+	path := filepath.Join(t.TempDir(), "x.md")
+	if err := os.WriteFile(path, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
 
 	var m knowledgeModel
-	m.setArtifacts([]Artifact{{ID: "x", Path: filepath.Join(t.TempDir(), "x.md")}})
+	m.setArtifacts([]Artifact{{ID: "x", Path: path}})
 
 	m, cmd := m.edit()
 	if m.pendingCommits != 1 {

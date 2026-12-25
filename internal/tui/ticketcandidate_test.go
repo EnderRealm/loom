@@ -12,7 +12,8 @@ import (
 
 	"github.com/EnderRealm/ticket/v8/pkg/ticket"
 
-	"loom/internal/knowledge/store"
+	"loom/internal/knowledge/review"
+	"loom/internal/knowledge/reviewtest"
 )
 
 // ticketCatalog makes `ticket` a selectable namespace of the throwaway store.
@@ -52,14 +53,14 @@ func seedTicketStores(t *testing.T, candidates map[string]string) (string, *tick
 			t.Fatal(err)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(root, "log.md"), []byte(logFixture), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(root, "log.md"), []byte(reviewtest.LogFixture), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	testGit(t, root, "init")
-	testGit(t, root, "config", "user.email", "test@example.com")
-	testGit(t, root, "config", "user.name", "loom test")
-	testGit(t, root, "add", "-A")
-	testGit(t, root, "commit", "-m", "seed store")
+	reviewtest.Git(t, root, "init")
+	reviewtest.Git(t, root, "config", "user.email", "test@example.com")
+	reviewtest.Git(t, root, "config", "user.name", "loom test")
+	reviewtest.Git(t, root, "add", "-A")
+	reviewtest.Git(t, root, "commit", "-m", "seed store")
 
 	_, ms := newCentralStore(t, ticketCatalog, "ticket")
 	decoys := map[string]string{
@@ -125,7 +126,7 @@ func msgOf[T any](t *testing.T, cmd tea.Cmd) T {
 // gesture: p, the duplicate check, the chooser, enter, and the deferred record.
 // choose picks the chooser row from the matches the check offered — the
 // reviewer's decision, which is the one thing a test has to stand in for.
-func promoteTicket(t *testing.T, a Artifact, choose func([]ticketMatch) int) ticketFiledMsg {
+func promoteTicket(t *testing.T, a Artifact, choose func([]review.Match) int) ticketFiledMsg {
 	t.Helper()
 	var m knowledgeModel
 	m.setArtifacts([]Artifact{a})
@@ -138,7 +139,7 @@ func promoteTicket(t *testing.T, a Artifact, choose func([]ticketMatch) int) tic
 	if m.filing == nil {
 		t.Fatal("the duplicate check opened no chooser")
 	}
-	row := choose(m.filing.check.matches)
+	row := choose(m.filing.check.Matches)
 	for i := 0; i < row; i++ {
 		m, _ = m.update(keyPress("down"))
 	}
@@ -177,10 +178,10 @@ func TestWalkupCandidatesResolveToOneTicket(t *testing.T) {
 	}
 	filedID := ""
 	for i, a := range arts {
-		if a.Type != ticketType {
+		if a.Type != review.TicketType {
 			t.Fatalf("%s loaded as %q, want a ticket candidate", a.ID, a.Type)
 		}
-		filed := promoteTicket(t, a, func(matches []ticketMatch) int {
+		filed := promoteTicket(t, a, func(matches []review.Match) int {
 			for rank, m := range matches {
 				t.Logf("candidate %d (%s): offered #%d %s %q", i, filepath.Base(a.Path), rank+1, m.ID, m.Title)
 			}
@@ -256,130 +257,8 @@ func TestWalkupCandidatesResolveToOneTicket(t *testing.T) {
 	if got := strings.Count(string(log), "→ "+filedID); got != 4 {
 		t.Errorf("log.md names %s %d times, want 4:\n%s", filedID, got, log)
 	}
-	if st := testGit(t, root, "status", "--porcelain"); st != "" {
+	if st := reviewtest.Git(t, root, "status", "--porcelain"); st != "" {
 		t.Errorf("filings left the store dirty:\n%s", st)
-	}
-}
-
-// singleWalkup is one walk-up fixture, for the cases that need a candidate but
-// not the corpus.
-func singleWalkup(t *testing.T) map[string]string {
-	t.Helper()
-	for name, body := range walkupFixtures(t) {
-		return map[string]string{name: body}
-	}
-	return nil
-}
-
-// TestTicketCandidateIsNotPromotedIntoTheStore: a ticket's validated home is
-// tk, so the move promote performs for a truth must refuse one rather than
-// invent a tickets/ tree.
-func TestTicketCandidateIsNotPromotedIntoTheStore(t *testing.T) {
-	root, _ := seedTicketStores(t, singleWalkup(t))
-	arts, err := LoadKnowledge()
-	if err != nil || len(arts) != 1 {
-		t.Fatalf("LoadKnowledge: %d artifacts, %v", len(arts), err)
-	}
-	if _, _, _, err := promoteCandidate(arts[0]); err == nil {
-		t.Fatal("promoteCandidate moved a ticket candidate")
-	}
-	if _, err := os.Stat(filepath.Join(root, "tickets")); !os.IsNotExist(err) {
-		t.Errorf("a tickets/ tree exists after a refused promote: %v", err)
-	}
-}
-
-// TestRejectTicketCandidateArchivesLikeATruth: reject is the same gesture for
-// every destination, archived under its own type.
-func TestRejectTicketCandidateArchivesLikeATruth(t *testing.T) {
-	root, _ := seedTicketStores(t, singleWalkup(t))
-	arts, _ := LoadKnowledge()
-	dest, warn, err := rejectNow(arts[0])
-	if err != nil || warn.NotCommitted != "" {
-		t.Fatalf("reject: %v / %q", err, warn.NotCommitted)
-	}
-	want := filepath.Join(root, "_candidates", "_rejected", "tickets", "ticket", filepath.Base(arts[0].Path))
-	if dest != want {
-		t.Errorf("dest = %q, want %q", dest, want)
-	}
-}
-
-// TestRefusedFilingLeavesTheCandidate: tk refusing the write — here a scope tk
-// has no namespace for — files nothing and archives nothing, so the candidate
-// is still there to re-scope or reject.
-func TestRefusedFilingLeavesTheCandidate(t *testing.T) {
-	root, ms := seedTicketStores(t, singleWalkup(t))
-	arts, _ := LoadKnowledge()
-	a := arts[0]
-	a.Scope = "nosuch"
-	before, _ := ms.List()
-
-	id, commit, err := fileTicketCandidate(a, "")
-	if err == nil || id != "" || commit != nil {
-		t.Fatalf("fileTicketCandidate = %q, %v, %v; want tk's refusal and nothing landed", id, commit != nil, err)
-	}
-	if !strings.Contains(err.Error(), "tk:") {
-		t.Errorf("error %q does not carry tk's own reason", err)
-	}
-	if _, err := os.Stat(a.Path); err != nil {
-		t.Errorf("candidate gone after a refused filing: %v", err)
-	}
-	if after, _ := ms.List(); len(after) != len(before) {
-		t.Errorf("tk holds %d tickets, want %d", len(after), len(before))
-	}
-	if log := readLog(t, root); strings.Contains(log, "] file ") {
-		t.Errorf("log.md records a filing that did not happen:\n%s", log)
-	}
-}
-
-// TestFilingWithoutATicketTypeNeverReachesTk: the type is what tk files as, and
-// a candidate missing it is refused before any write rather than defaulted.
-func TestFilingWithoutATicketTypeNeverReachesTk(t *testing.T) {
-	_, ms := seedTicketStores(t, singleWalkup(t))
-	arts, _ := LoadKnowledge()
-	a := arts[0]
-	a.TicketType = ""
-	before, _ := ms.List()
-	if _, _, err := fileTicketCandidate(a, ""); err == nil {
-		t.Fatal("filed a candidate with no ticket_type")
-	}
-	if after, _ := ms.List(); len(after) != len(before) {
-		t.Errorf("tk holds %d tickets, want %d", len(after), len(before))
-	}
-}
-
-// TestTicketTextCitesEverySession: the filed ticket is the only link back to
-// the evidence, so every session the candidate cites reaches it.
-func TestTicketTextCitesEverySession(t *testing.T) {
-	text := ticketText(Artifact{
-		ID:            "ticket-x",
-		Body:          "---\nid: ticket-x\n---\n\n## Problem\n\nIt breaks.\n",
-		EvidencePaths: []string{"mcp.go"},
-		Sessions:      []string{"aaaa-1111", "bbbb-2222"},
-	}, "")
-	for _, want := range []string{"## Problem\n\nIt breaks.", "- mcp.go", "`ticket-x`", "- aaaa-1111", "- bbbb-2222"} {
-		if !strings.Contains(text, want) {
-			t.Errorf("ticket text lacks %q:\n%s", want, text)
-		}
-	}
-	if strings.Contains(text, "id: ticket-x") {
-		t.Errorf("ticket text carries the candidate's frontmatter:\n%s", text)
-	}
-}
-
-// TestFileLogEntryBoundsFitTheLine mirrors the reject bound: every field at its
-// bound still lands inside store.MessageMax, with the ticket id intact.
-func TestFileLogEntryBoundsFitTheLine(t *testing.T) {
-	ticketID := strings.Repeat("n", logFieldScopeMax) + "/" + strings.Repeat("t", logFieldTicketMax-logFieldScopeMax-1)
-	entry := strings.TrimSpace(fileLogEntry("note", Artifact{
-		ID:    strings.Repeat("a", logFieldIDMax),
-		Scope: strings.Repeat("b", logFieldScopeMax),
-		Path:  strings.Repeat("d", fileLogBaseMax),
-	}, ticketID))
-	if n := len([]rune(entry)); n != store.MessageMax {
-		t.Errorf("worst-case entry is %d runes, want exactly %d:\n%q", n, store.MessageMax, entry)
-	}
-	if !strings.HasSuffix(entry, "→ "+ticketID) {
-		t.Errorf("worst-case entry lost its ticket id:\n%q", entry)
 	}
 }
 
@@ -400,7 +279,7 @@ func TestFailedDuplicateCheckOpensNoChooser(t *testing.T) {
 // closing the overlay under it.
 func TestChooserKeysStayInTheChooser(t *testing.T) {
 	a := App{overlay: overlayKnowledge}
-	a.knowledge.filing = &ticketFiling{art: Artifact{ID: "x", Type: ticketType}}
+	a.knowledge.filing = &ticketFiling{art: Artifact{ID: "x", Type: review.TicketType}}
 
 	m, _ := a.Update(keyPress("esc"))
 	app := m.(App)
@@ -427,7 +306,8 @@ func TestUnarchivedFilingReturnsItsCount(t *testing.T) {
 // its archive lands, so p on it — or a chooser opened before the first confirm
 // — must not reach tk again until its ticketFiledMsg arrives.
 func TestInFlightFilingRefusesASecond(t *testing.T) {
-	art := Artifact{ID: "x", Type: ticketType, Status: "candidate", Path: "/store/_candidates/tickets/ticket/x.md", Title: "X breaks"}
+	t.Setenv("LOOM_KNOWLEDGE_ROOT", t.TempDir())
+	art := Artifact{ID: "x", Type: review.TicketType, Status: "candidate", State: "candidate", Path: "/store/_candidates/tickets/ticket/x.md", Title: "X breaks"}
 	a := App{overlay: overlayKnowledge}
 	a.knowledge.setArtifacts([]Artifact{art})
 	a.knowledge.filing = &ticketFiling{art: art}
@@ -482,13 +362,13 @@ func TestFilingStripsTerminalControls(t *testing.T) {
 	}
 	t.Setenv("LOOM_KNOWLEDGE_ROOT", t.TempDir())
 	art := Artifact{
-		ID: "x", Type: ticketType, Status: "candidate", TicketType: "bug",
+		ID: "x", Type: review.TicketType, Status: "candidate", State: "candidate", TicketType: "bug",
 		Scope: "ticket" + osc, Title: "walkup" + csi + " breaks", Path: "/nosuch/x" + osc + ".md",
 	}
 	m := knowledgeModel{width: 160}
-	m, _ = m.update(ticketCheckedMsg{art: art, check: ticketCheck{
-		matches:    []ticketMatch{{ID: "ticket/t-1" + csi, Status: "open" + osc, Title: "dup" + osc + " title"}},
-		incomplete: "skipped" + csi + " file",
+	m, _ = m.update(ticketCheckedMsg{art: art, check: review.Check{
+		Matches:    []review.Match{{ID: "ticket/t-1" + csi, Status: "open" + osc, Title: "dup" + osc + " title"}},
+		Incomplete: "skipped" + csi + " file",
 	}})
 	v := m.view()
 	for _, want := range []string{"File bug in ticket: walkup breaks", "/nosuch/x.md", "possible duplicates in ticket", "skipped file", "add a note to ticket/t-1 [open] dup title"} {
@@ -500,8 +380,8 @@ func TestFilingStripsTerminalControls(t *testing.T) {
 		t.Errorf("chooser carries a terminal control:\n%q", v)
 	}
 
-	// The candidate file does not exist, so the filing fails on its path
-	// before tk is reached and reports that path back.
+	// The candidate file does not exist, so the filing is refused as stale
+	// before tk is reached, naming the file.
 	_, cmd := m.update(keyPress("enter"))
 	failed := false
 	for _, msg := range drainCmd(cmd) {
@@ -511,7 +391,7 @@ func TestFilingStripsTerminalControls(t *testing.T) {
 			status = string(msg)
 		case ticketFiledMsg:
 			status = msg.status
-			failed = strings.Contains(status, "file failed: stat /nosuch/x.md")
+			failed = strings.Contains(status, "file failed: x.md is gone") && msg.stale
 		default:
 			continue
 		}
@@ -520,11 +400,33 @@ func TestFilingStripsTerminalControls(t *testing.T) {
 		}
 	}
 	if !failed {
-		t.Error("the filing did not report its failure on the candidate's path")
+		t.Error("the filing did not report the candidate gone")
 	}
 
 	_, cmd = knowledgeModel{}.update(ticketCheckedMsg{err: errors.New("read " + osc)})
 	if got := msgOf[statusMsg](t, cmd); hasControl(string(got)) || !strings.Contains(string(got), "duplicate check failed: read") {
 		t.Errorf("check failure status = %q", got)
+	}
+}
+
+// TestChooserFinishesAnEarlierFiling: once a ticket exists for the candidate,
+// filing only archives it whatever row is picked, so the chooser says so and
+// offers nothing else.
+func TestChooserFinishesAnEarlierFiling(t *testing.T) {
+	var m knowledgeModel
+	m.setSize(120, 30)
+	m.filing = &ticketFiling{art: Artifact{ID: "x", Type: review.TicketType, Title: "X breaks"}, check: review.Check{
+		Filed: "loom/x-0001", Matches: []review.Match{{ID: "loom/x-0001", Title: "X breaks"}, {ID: "loom/y-0002", Title: "Y"}},
+	}}
+	m, _ = m.update(keyPress("down"))
+	if m.filing.cursor != 0 {
+		t.Errorf("cursor = %d, want the one row", m.filing.cursor)
+	}
+	out := m.view()
+	if !strings.Contains(out, "> finish: archive the candidate, already filed as loom/x-0001") {
+		t.Errorf("chooser does not offer to finish the filing:\n%s", out)
+	}
+	if strings.Contains(out, "file a new ticket") || strings.Contains(out, "add a note to") {
+		t.Errorf("chooser still offers a choice that would be ignored:\n%s", out)
 	}
 }

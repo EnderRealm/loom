@@ -33,9 +33,8 @@ with `message` as its subject, and pushes that commit to the branch's upstream.
   carries every commit before it.
   Both are short reasons for a one-line status bar; the whole failure is in
   `~/.loom/knowledge-git.log`. `Apply` sets at most one of them, but the pair is
-  not exclusive: a caller that composes its own record reason — the TUI's
-  promote and reject, when the gesture's closure failed after the commit
-  landed — sets `NotCommitted` beside the `NotPushed` the store returned. Check
+  not exclusive: a caller that composes its own record reason — a review
+  action, when its closure failed after the file had moved — sets `NotCommitted` beside the `NotPushed` the store returned. Check
   the two independently rather than as an either/or.
 - `err` is the closure's error verbatim, likewise logged in full first — or the
   store's own when the root could not be opened, in which case the closure never
@@ -43,7 +42,7 @@ with `message` as its subject, and pushes that commit to the branch's upstream.
 - The commit happens **even when the closure failed**: the writes that landed
   before the failure are on disk either way. Nothing touched means no commit,
   and neither does a pathspec that turns out to hold no change — a declared path
-  that did not change (`$EDITOR` quit without saving) is not a failed record.
+  that did not change is not a failed record.
 
 The push is the gesture's, immediately after its commit, because the store's
 history is the only copy of a human's promote and reject decisions, so the
@@ -58,9 +57,17 @@ upstream for the branch, or a detached HEAD degrades with a stated reason rather
 than an error, the way a store that is not a repo does. Every git call is bounded
 on its own, and a unit of work is the sum of the several it makes — that bound is
 what keeps an unattended writer from wedging on a child blocked with nobody there
-to answer it. The TUI's gestures stay responsive for a different reason: their
-commit runs off the update loop as a `tea.Cmd`, so the sum is never paid on a
-frame.
+to answer it.
+
+One commit and its push run at a time per store, across every loom process: they
+hold an `flock` on the store's `.git`. git answers two commits at once by failing
+one of them, and since commits are path-scoped no later one would pick up what the
+loser wrote. A commit waits up to two minutes for the one ahead, then is tried
+regardless, with a line in `~/.loom/knowledge-git.log`. A `git` command a person
+runs in the store does not take the lock and can still collide.
+
+The TUI's gestures stay responsive because their commit runs off the update loop
+as a `tea.Cmd`, so neither the wait nor the sum is paid on a frame.
 
 `Apply` writes the store at `knowledge.Root()`. `ApplyIn(root, message, fn)` is
 the same against a named root, for the caller that has already resolved it. The
@@ -71,8 +78,10 @@ commit are all held against the same store.
 rather than run: the writes have landed when it returns, and the record does not
 exist until the returned `Commit` is called. A dropped `Commit` skips the record
 silently — nothing catches it, `go vet` included — so this is for the caller that
-must not block where `ApplyIn` commits, which today is the TUI's promote and
-reject and nothing else. A writer that can block uses `Apply` or `ApplyIn`.
+must not block where `ApplyIn` commits, which today is the TUI's gestures. They
+reach it through the actions in `internal/knowledge/review`, which defer for both
+their callers: `loom knowledge review` runs the `Commit` at once. A writer that
+can block uses `Apply` or `ApplyIn`.
 
 `Tx` is the whole write vocabulary:
 
@@ -82,7 +91,7 @@ reject and nothing else. A writer that can block uses `Apply` or `ApplyIn`.
 | `Remove(path)` | Deletes a file |
 | `Rename(from, to)` | Moves a file, creating the destination's directories; records both sides |
 | `Append(path, text)` | Appends to an **existing** file — never creates one, so a wrong root cannot scatter a `log.md` |
-| `Touch(path)` | Declares a path mutated outside the Tx (`$EDITOR`), so it is committed; writes nothing itself |
+| `Touch(path)` | Declares a path mutated outside the Tx, by another process, so it is committed; writes nothing itself |
 | `ReadFile(path)` | Reads a file under the same checks, for a unit of work that writes back what it read; records nothing |
 | `Droppable(path)` | Marks a recorded path whose record lives elsewhere: an ignored one leaves the pathspec instead of sinking the commit |
 
@@ -142,8 +151,8 @@ log.
 ## Adding a writer in Go
 
 Call `store.Apply` — or `store.ApplyIn` when you resolve the store root
-yourself. That is the whole of it: see `commitEdit` in
-`internal/tui/knowledge.go`, which contains no git.
+yourself. That is the whole of it: see `addKnowledgeScopes` in
+`cmd/loom/cmd/knowledge.go`, which contains no git.
 
 `ApplyDeferred` is not a third option to weigh. It is for a writer that cannot
 block where the commit runs — the TUI's gestures, whose commit would otherwise
@@ -151,6 +160,10 @@ freeze a frame — and it moves the record's timing onto that writer, which is a
 way to lose the record rather than a convenience.
 
 ## Adding a writer in another language
+
+A writer that records a person's decision on a candidate uses `loom knowledge
+review` ([Knowledge review commands](knowledge-review.md)), which holds the review
+rules. A plan checks none of them.
 
 Pipe a plan to `loom knowledge write`; the writer needs no git of its own. Build
 paths from the store root as the binary resolves it (`LOOM_KNOWLEDGE_ROOT`, else

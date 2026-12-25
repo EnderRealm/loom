@@ -38,6 +38,12 @@ versioning follows [SemVer](https://semver.org/spec/v2.0.0.html).
   usage and its events in time order. Both page by cursor, report an unavailable
   store differently from an empty answer, and name what they could not place.
   See `docs/session-report.md`.
+- `loom knowledge list`, `show`, `duplicates` and `review` give another program
+  the TUI's candidate review as JSON. The first two print validated, candidate,
+  rejected and filed items with a ref, a revision, evidence, sources, tickets and
+  contradictions, and name what could not be read. `review` validates, rejects,
+  restores, edits, copies to universal or files one item, and refuses it when it
+  has changed since the revision given. See `docs/knowledge-review.md`.
 - `loom shipper hook` ships the transcript a Claude Code Stop hook names on
   stdin to `$LOOM_SERVER_URL`, so a cloud session on a repo carrying the hook
   reaches the receiver. Each invocation sends from offset 0 with no local
@@ -62,6 +68,15 @@ versioning follows [SemVer](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- The TUI refuses to promote, reject, edit, copy or file an item whose file has
+  changed or moved since the list was loaded, and reloads the list. Filing a
+  ticket candidate repeats the duplicate check, and refuses when its answer has
+  changed. While another review is writing to the store, a promote, reject or
+  copy is refused and a filing waits. A `tk` that does not answer a filing within
+  30 seconds is given up on.
+- `e` in the TUI edits a draft in `~/.loom/drafts/` and saves it when the editor
+  exits, instead of opening the store's file. When the item changed meanwhile the
+  save is refused and the status line names the draft.
 - The receiver listens on `127.0.0.1:8765` by default instead of `:8765` on
   every interface, so its plaintext port is reachable only from the server and
   remote shippers come in through the TLS terminator. `receiver_addr` and
@@ -92,6 +107,12 @@ versioning follows [SemVer](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Knowledge-store commits from two loom processes wait for each other. They could
+  meet on git's index lock, which left one decision uncommitted.
+- Filing a ticket candidate again after its archive failed finishes the archive,
+  where it used to add a note to the ticket or, if a person chose so, file a
+  second one. A filed ticket's `Sources:` line now names the candidate's file,
+  which is how the first filing is recognised.
 - The shipper and summarizer no longer reread every unchanged session on
   every tick. The shipper remembers, under each file's size and mtime, the
   transcript heads it parsed, the sessions it captured and the staged

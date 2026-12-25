@@ -5,6 +5,8 @@
 package knowledge
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -28,6 +30,7 @@ type Artifact struct {
 	Scope    string
 	Type     string // "truth" | "decision" | "ticket"
 	Status   string // "validated" | "candidate" | "deprecated"
+	State    string // the tree the file sits in, whatever its frontmatter says
 	Path     string
 	Body     string // full file contents (eager-loaded; corpus is small)
 	Modified time.Time
@@ -36,6 +39,11 @@ type Artifact struct {
 	// frontmatter — when the fact was learned, as opposed to when the
 	// pipeline wrote the file. Zero when no source carries a usable date.
 	FirstNoticed time.Time
+
+	// Evidence and Sources are the entries of the `evidence:` and `sources:`
+	// blocks, in file order.
+	Evidence []Evidence
+	Sources  []Source
 
 	// EvidencePaths are project-relative paths from the `evidence:` block,
 	// used by the ranker for file-overlap scoring.
@@ -65,6 +73,56 @@ type Artifact struct {
 	ContradictsWarnings []string
 	// Set by Load on validated artifacts: the ids of candidates contradicting it.
 	ContradictedBy []string
+}
+
+// Evidence is one `evidence:` entry: a path, with an optional line or line
+// range, or a commit. A field the entry does not carry is empty; one that is
+// plain text rather than a mapping is its Note.
+type Evidence struct {
+	Path, Line, Commit, Note string
+}
+
+// Source is one `sources:` entry: the session an artifact was learned in, or
+// the ticket that session's commits landed under. A field the entry does not
+// carry is empty.
+type Source struct {
+	Session, Project, Date, Role, Note, Ticket string
+}
+
+// The trees an artifact can sit in, as Artifact.State.
+const (
+	StateValidated = "validated" // <type>s/<scope>/
+	StateCandidate = "candidate" // _candidates/<type>s/<scope>/
+	StateRejected  = "rejected"  // _candidates/_rejected/<type>s/<scope>/
+	StateFiled     = "filed"     // _candidates/_filed/tickets/<scope>/
+)
+
+// Revision identifies the file's contents as loaded: the hash of its bytes.
+func (a Artifact) Revision() string { return RevisionOf([]byte(a.Body)) }
+
+// RevisionOf is the revision of a file holding body.
+func RevisionOf(body []byte) string {
+	sum := sha256.Sum256(body)
+	return hex.EncodeToString(sum[:])
+}
+
+// WithBody is the artifact its file would load as if it held body.
+func (a Artifact) WithBody(body string) Artifact {
+	return parseArtifact(body, a.Path, a.Scope, TypeDir(a.Type), a.State)
+}
+
+// TypeDir maps a singular artifact type to the directory segment used in the
+// store (truth → truths, decision → decisions, ticket → tickets).
+func TypeDir(t string) string {
+	switch t {
+	case "truth":
+		return "truths"
+	case "decision":
+		return "decisions"
+	case "ticket":
+		return "tickets"
+	}
+	return ""
 }
 
 // AgeBasis returns the timestamp an artifact's age is measured from:
@@ -99,38 +157,101 @@ func Root() string {
 // date, falling back to file mtime) so the stalest claims — the ones most
 // likely to need re-verifying — surface at the top of the review list.
 func Load() ([]Artifact, error) {
+	out, skips := loadListed(Root())
+	for _, s := range skips {
+		if s.dirErr != nil {
+			return nil, s.dirErr
+		}
+	}
+	return out, nil
+}
+
+// Reading is every item of the store: what Load lists, in its order, then the
+// rejected and the filed candidates. Skips is what could not be read. Only
+// Load's artifacts are linked by their contradictions.
+type Reading struct {
+	Artifacts []Artifact
+	Skips     []Skip
+}
+
+// Skip is a file or directory a Reading left out, and why.
+type Skip struct {
+	Path   string
+	Code   string
+	Detail string
+
+	dirErr error // set for a directory, which fails the whole of Load
+}
+
+// Skip codes.
+const (
+	SkipUnreadable = "unreadable"
+	SkipNoID       = "no_id"
+)
+
+// ReadAll reads the whole store, returning what it can and naming the rest. The
+// error is a store that is missing or is not a directory. _archived/ and
+// _retired/ are not read.
+func ReadAll() (Reading, error) {
 	root := Root()
+	if info, err := os.Stat(root); err != nil {
+		return Reading{}, err
+	} else if !info.IsDir() {
+		return Reading{}, fmt.Errorf("%s is not a directory", root)
+	}
+	var r Reading
+	r.Artifacts, r.Skips = loadListed(root)
+	for _, tree := range []struct {
+		dir, state string
+		types      []string
+	}{
+		{"_rejected", StateRejected, []string{"truths", "decisions", "tickets"}},
+		{"_filed", StateFiled, []string{"tickets"}},
+	} {
+		var archived []Artifact
+		for _, t := range tree.types {
+			more, skips := walkArtifacts(filepath.Join(root, "_candidates", tree.dir, t), t, tree.state)
+			archived = append(archived, more...)
+			r.Skips = append(r.Skips, skips...)
+		}
+		sortArtifacts(archived)
+		r.Artifacts = append(r.Artifacts, archived...)
+	}
+	return r, nil
+}
+
+// loadListed reads the validated and candidate trees, sorted and linked.
+func loadListed(root string) ([]Artifact, []Skip) {
 	var out []Artifact
+	var skips []Skip
 
 	// Validated: <type>s/<scope>/*.md
 	for _, t := range []string{"truths", "decisions"} {
-		base := filepath.Join(root, t)
-		more, err := walkArtifacts(base, t, "validated")
-		if err != nil {
-			return nil, err
-		}
+		more, skipped := walkArtifacts(filepath.Join(root, t), t, StateValidated)
 		out = append(out, more...)
+		skips = append(skips, skipped...)
 	}
 
 	// Candidates: _candidates/<type>s/<scope>/*.md. The archives beside the
 	// types — _rejected/, _filed/, _archived/ — are not read.
 	for _, t := range []string{"truths", "decisions", "tickets"} {
-		base := filepath.Join(root, "_candidates", t)
-		more, err := walkArtifacts(base, t, "candidate")
-		if err != nil {
-			return nil, err
-		}
+		more, skipped := walkArtifacts(filepath.Join(root, "_candidates", t), t, StateCandidate)
 		out = append(out, more...)
+		skips = append(skips, skipped...)
 	}
 
-	sort.SliceStable(out, func(i, j int) bool {
-		if ri, rj := statusRank(out[i].Status), statusRank(out[j].Status); ri != rj {
+	sortArtifacts(out)
+	linkContradictions(out)
+	return out, skips
+}
+
+func sortArtifacts(arts []Artifact) {
+	sort.SliceStable(arts, func(i, j int) bool {
+		if ri, rj := statusRank(arts[i].Status), statusRank(arts[j].Status); ri != rj {
 			return ri < rj
 		}
-		return out[i].AgeBasis().Before(out[j].AgeBasis())
+		return arts[i].AgeBasis().Before(arts[j].AgeBasis())
 	})
-	linkContradictions(out)
-	return out, nil
 }
 
 // statusRank is Load's primary sort key: candidates (most actionable), then
@@ -192,14 +313,21 @@ func linkContradictions(arts []Artifact) {
 	}
 }
 
-func walkArtifacts(base, plural, status string) ([]Artifact, error) {
+// walkArtifacts reads one <type>s/ tree, returning beside its artifacts every
+// file and directory it could not read or identify.
+func walkArtifacts(base, plural, state string) ([]Artifact, []Skip) {
 	if _, err := os.Stat(base); os.IsNotExist(err) {
 		return nil, nil
 	}
 	var out []Artifact
+	var skips []Skip
+	unreadable := func(path string, err error, dirErr error) {
+		skips = append(skips, Skip{Path: path, Code: SkipUnreadable, Detail: err.Error(), dirErr: dirErr})
+	}
 	entries, err := os.ReadDir(base)
 	if err != nil {
-		return nil, err
+		unreadable(base, err, err)
+		return nil, skips
 	}
 	for _, scopeEntry := range entries {
 		if !scopeEntry.IsDir() {
@@ -213,7 +341,8 @@ func walkArtifacts(base, plural, status string) ([]Artifact, error) {
 		scopeDir := filepath.Join(base, scope)
 		files, err := os.ReadDir(scopeDir)
 		if err != nil {
-			return nil, err
+			unreadable(scopeDir, err, err)
+			continue
 		}
 		for _, f := range files {
 			if f.IsDir() || !strings.HasSuffix(f.Name(), ".md") {
@@ -225,11 +354,13 @@ func walkArtifacts(base, plural, status string) ([]Artifact, error) {
 			path := filepath.Join(scopeDir, f.Name())
 			body, err := os.ReadFile(path)
 			if err != nil {
+				unreadable(path, err, nil)
 				continue
 			}
 			info, _ := f.Info()
-			a := parseArtifact(string(body), path, scope, plural, status)
+			a := parseArtifact(string(body), path, scope, plural, state)
 			if a.ID == "" {
+				skips = append(skips, Skip{Path: path, Code: SkipNoID, Detail: "no complete frontmatter block with an id:"})
 				continue
 			}
 			if info != nil {
@@ -238,7 +369,7 @@ func walkArtifacts(base, plural, status string) ([]Artifact, error) {
 			out = append(out, a)
 		}
 	}
-	return out, nil
+	return out, skips
 }
 
 // frontmatterKey matches a top-level "key: value" line inside a `---` block.
@@ -328,8 +459,10 @@ func (a *Artifact) parseContradictsValue(v string) {
 	}
 }
 
-func parseArtifact(body, path, scope, plural, status string) Artifact {
-	a := Artifact{Path: path, Scope: scope, Body: body, Status: status}
+// parseArtifact reads one file's text. Its Status is the frontmatter's, or the
+// state of the tree it sits in when the frontmatter gives none.
+func parseArtifact(body, path, scope, plural, state string) Artifact {
+	a := Artifact{Path: path, Scope: scope, Body: body, Status: state, State: state}
 	switch plural {
 	case "truths":
 		a.Type = "truth"
@@ -359,17 +492,18 @@ func parseArtifact(body, path, scope, plural, status string) Artifact {
 	// Lines indented deeper than it continue that entry (a mapping's claim:,
 	// status:) and are not entries of their own.
 	openEntryIndent := -1
+	var evidence, sources []string
 	for _, line := range lines[1:end] {
 		if strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t") || strings.HasPrefix(line, "-") {
-			// Sub-line of the current top-level key. Collect evidence paths
-			// and source dates; other sub-fields (note:, line:, session:) are
-			// ignored.
+			// Sub-line of the current top-level key.
 			if curKey == "evidence" {
+				evidence = append(evidence, line)
 				if m := evidencePath.FindStringSubmatch(line); m != nil {
 					a.EvidencePaths = append(a.EvidencePaths, strings.TrimSpace(m[1]))
 				}
 			}
 			if curKey == "sources" {
+				sources = append(sources, line)
 				if m := sourceSession.FindStringSubmatch(line); m != nil {
 					if id := strings.TrimSpace(m[1]); id != "" {
 						a.Sessions = append(a.Sessions, id)
@@ -425,6 +559,13 @@ func parseArtifact(body, path, scope, plural, status string) Artifact {
 		}
 	}
 
+	for _, e := range parseEntries(evidence) {
+		a.Evidence = append(a.Evidence, Evidence{Path: e["path"], Line: e["line"], Commit: e["commit"], Note: e.note()})
+	}
+	for _, e := range parseEntries(sources) {
+		a.Sources = append(a.Sources, Source{Session: e["session"], Project: e["project"], Date: e["date"],
+			Role: e["role"], Note: e.note(), Ticket: e["ticket"]})
+	}
 	a.Claim = claimSection(lines[end+1:])
 	return a
 }

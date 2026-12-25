@@ -14,7 +14,7 @@ Loom captures agent session transcripts, ships them to a central receiver, folds
 
 **Agents supported:** Claude Code (sessions at `~/.claude/projects/<sanitized-cwd>/<uuid>.jsonl`) and Codex CLI (rollouts at `~/.codex/sessions/**/rollout-<ts>-<uuid>.jsonl`). Cursor CLI SQLite sessions at `~/.cursor/chats/<workspace-hash>/<uuid>/store.db` and their children are captured and summarized too. See [Cursor summary mappings and coverage](docs/cursor-session-records.md). Antigravity CLI (agy) transcripts at `<sessions dir>/<conversation-id>/.system_generated/logs/transcript_full.jsonl` are captured when warp's `~/.warp/harnesses.json` names that sessions dir. See [Antigravity CLI session records](docs/antigravity-session-records.md).
 
-The durable knowledge store at `~/.loom/knowledge/` is its own git repo; see its `SCHEMA.md`. `LOOM_KNOWLEDGE_ROOT` in the environment names a different one. The TUI browses it and is where a candidate is promoted, filed as a ticket or rejected ([`docs/candidate-review.md`](./docs/candidate-review.md)), and `loom relevant` ranks its validated artifacts against a ticket. Every write goes through one Go entry point that commits what it wrote and pushes the commit; see [`docs/knowledge-store-writes.md`](./docs/knowledge-store-writes.md). A project has a scope directory in the store; how a session resolves to one, and how to onboard a project that has none, is in [`docs/knowledge-scopes.md`](./docs/knowledge-scopes.md). Where transcript text flows and what a consumer may trust it for are in [`docs/transcript-trust-and-redaction.md`](./docs/transcript-trust-and-redaction.md).
+The durable knowledge store at `~/.loom/knowledge/` is its own git repo; see its `SCHEMA.md`. `LOOM_KNOWLEDGE_ROOT` in the environment names a different one. The TUI browses it and is where a candidate is promoted, filed as a ticket or rejected ([`docs/candidate-review.md`](./docs/candidate-review.md)); `loom knowledge list`, `show`, `duplicates` and `review` offer the same to another program as JSON ([`docs/knowledge-review.md`](./docs/knowledge-review.md)); and `loom relevant` ranks its validated artifacts against a ticket. Every write goes through one Go entry point that commits what it wrote and pushes the commit; see [`docs/knowledge-store-writes.md`](./docs/knowledge-store-writes.md). A project has a scope directory in the store; how a session resolves to one, and how to onboard a project that has none, is in [`docs/knowledge-scopes.md`](./docs/knowledge-scopes.md). Where transcript text flows and what a consumer may trust it for are in [`docs/transcript-trust-and-redaction.md`](./docs/transcript-trust-and-redaction.md).
 
 ## Prerequisites
 
@@ -31,12 +31,12 @@ loom/
   internal/
     config/                            # loom-wide config (Home, config.json schema)
     launchd/                           # plist generation + bootout/bootstrap helpers
-    knowledge/                         # knowledge store reads, ranking, and its one write path
+    knowledge/                         # knowledge store reads, ranking, review rules, and its one write path
     parse/                             # session-transcript parsers + sqlite store
     scope/                             # which knowledge scope a session belongs to
     sessionreport/                     # the sessions and session-report documents
     summarize/                         # received → summaries.db sweep
-    tkclient/                          # read-only client of a tk server (hosted mode)
+    tkclient/                          # ticket reads, from the central store or a tk server
     tktest/                            # test fixture: a cross-project tk store and a real tk server
     tui/                               # interactive dashboard
   transport/
@@ -237,7 +237,7 @@ jq -c 'select(.class == "unattributable") | {ticket, reason}' ~/.loom/escapes.js
 
 ### Where ticket context comes from
 
-The TUI, `loom dev` and `loom relevant` read tickets from the tk central store on this machine (`central_root` in `~/.ticket/config.yaml`), or, on a machine in tk's hosted mode, from its tk server. `loom synthesis-input`, `loom project-state` and `loom escapes` read them through the `tk` CLI, which has to be a version with hosted mode; no tk release through v8.15.0 has it.
+The TUI, `loom dev`, `loom relevant` and the knowledge review commands read tickets from the tk central store on this machine (`central_root` in `~/.ticket/config.yaml`), or, on a machine in tk's hosted mode, from its tk server. `loom synthesis-input`, `loom project-state` and `loom escapes` read them through the `tk` CLI, which has to be a version with hosted mode; no tk release through v8.15.0 has it.
 
 ```yaml
 # ~/.ticket/config.yaml
@@ -303,6 +303,7 @@ Capture runs as the operator and follows symlinks, so the listing holds that las
   summarizer.log                               # server: summarizer launchd capture
   knowledge/                                   # durable knowledge store (separate git repo)
   knowledge-git.log                            # knowledge-store commits that could not be recorded or pushed
+  drafts/                                      # TUI edits in progress, and those the store refused
 ```
 
 State lives per-user per-machine. Override the root with `LOOM_HOME=/some/path`.
@@ -585,6 +586,10 @@ rm -f ~/.local/bin/loom
 | `loom session-report --agent <a> --session <id>` | One session's tool usage, commits, delivery and events, as JSON. |
 | `loom samples --host <h> --since <t> --until <t>` | A host's metric samples in `[since, until)`, as a JSON array of the lines as written. |
 | `loom relevant --for-ticket <id>` | Rank validated truths and decisions against a ticket.                   |
+| `loom knowledge list [--scope <name>]... [--state <state>]...` | The store's artifacts and candidates, rejected and filed included, as JSON. See [`docs/knowledge-review.md`](./docs/knowledge-review.md). |
+| `loom knowledge show <ref>`   | One item with its text, as JSON.                                            |
+| `loom knowledge duplicates <ref>` | A ticket candidate's possible duplicates in tk, and the token to file it with, as JSON. |
+| `loom knowledge review`       | Apply one review decision read as JSON on stdin: validate, reject, restore, edit, copy to universal or file. |
 | `loom knowledge write`        | Apply a JSON write plan on stdin to the knowledge store as one commit, and push it. |
 | `loom knowledge scope add <name>` | Create a project's scope directory in the knowledge store.              |
 | `loom ui`                     | Interactive dashboard (alias: `loom tui`); `--run <id>` opens a run's detail. |

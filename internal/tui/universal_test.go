@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -10,6 +11,10 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+
+	"loom/internal/knowledge"
+	"loom/internal/knowledge/review"
+	"loom/internal/knowledge/reviewtest"
 )
 
 var universalKey = tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("u")}
@@ -20,7 +25,7 @@ var universalKey = tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("u")}
 // committed, so any write a refused gesture made shows up as dirt.
 func seedUniversalStore(t *testing.T) (string, map[string]Artifact) {
 	t.Helper()
-	root, _ := seedGitCandidate(t)
+	root, _ := reviewtest.SeedGitCandidate(t)
 	write := func(rel, id, typ string) {
 		t.Helper()
 		p := filepath.Join(root, rel)
@@ -38,8 +43,8 @@ func seedUniversalStore(t *testing.T) (string, map[string]Artifact) {
 	write("truths/loom/collide.md", "loom-collide", "truth")
 	write("truths/universal/collide.md", "universal-collide", "truth")
 	write("decisions/loom/pick.md", "loom-pick", "decision")
-	testGit(t, root, "add", "-A")
-	testGit(t, root, "commit", "-m", "seed validated artifacts")
+	reviewtest.Git(t, root, "add", "-A")
+	reviewtest.Git(t, root, "commit", "-m", "seed validated artifacts")
 
 	arts, err := LoadKnowledge()
 	if err != nil {
@@ -73,16 +78,17 @@ func selectArtifact(t *testing.T, id string) knowledgeModel {
 
 // universalHarness runs the App over a knowledge view under a real bubbletea
 // program, so the gesture's Batch, Sequence and ExecProcess are dispatched, and
-// the copy's commit handled, the way the TUI does it. It presses u at start and
+// the copy's commit handled, the way the TUI does it. It presses key at start and
 // quits once no commit is outstanding.
 type universalHarness struct {
+	key       tea.KeyMsg
 	app       App
 	committed []knowledgeCommittedMsg
 	edited    *knowledgeEditedMsg
 }
 
 func (h universalHarness) Init() tea.Cmd {
-	return func() tea.Msg { return universalKey }
+	return func() tea.Msg { return h.key }
 }
 
 func (h universalHarness) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -109,12 +115,17 @@ func (h universalHarness) View() string { return "" }
 // until the gesture's commits have all reported.
 func runUniversal(t *testing.T, id string) universalHarness {
 	t.Helper()
+	return runGesture(t, universalKey, id)
+}
+
+func runGesture(t *testing.T, key tea.KeyMsg, id string) universalHarness {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	app := App{overlay: overlayKnowledge, knowledge: selectArtifact(t, id)}
 	// An empty reader rather than nil input: RestoreTerminal re-arms the input
 	// reader after ExecProcess without checking for a disabled one.
-	p := tea.NewProgram(universalHarness{app: app},
+	p := tea.NewProgram(universalHarness{key: key, app: app},
 		tea.WithContext(ctx), tea.WithInput(strings.NewReader("")), tea.WithOutput(io.Discard),
 		tea.WithoutRenderer(), tea.WithoutSignalHandler())
 	final, err := p.Run()
@@ -142,7 +153,7 @@ func TestUniversalPromoteFromTheTUI(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "head-at-edit")
 	editor := filepath.Join(t.TempDir(), "editor.sh")
 	script := "#!/bin/sh\n" +
-		"git -C \"$(dirname \"$1\")\" log -1 --format=%s > \"$MARKER\"\n" +
+		"git -C \"$LOOM_KNOWLEDGE_ROOT\" log -1 --format=%s > \"$MARKER\"\n" +
 		"printf '\\nRewritten for every project.\\n' >> \"$1\"\n"
 	if err := os.WriteFile(editor, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
@@ -184,24 +195,24 @@ func TestUniversalPromoteFromTheTUI(t *testing.T) {
 		t.Errorf("sub-fields did not survive the copy:\n%s", body)
 	}
 
-	copySubject := universalGesture + " truth loom/" + art.ID
+	copySubject := review.UniversalGesture + " truth loom/" + art.ID
 	if got, _ := os.ReadFile(marker); strings.TrimSpace(string(got)) != copySubject {
 		t.Errorf("editor opened with HEAD at %q, want the copy's commit %q", strings.TrimSpace(string(got)), copySubject)
 	}
-	if got := testGit(t, root, "log", "-1", "--format=%s", "HEAD~1"); got != copySubject {
+	if got := reviewtest.Git(t, root, "log", "-1", "--format=%s", "HEAD~1"); got != copySubject {
 		t.Errorf("copy commit subject = %q, want %q", got, copySubject)
 	}
-	names := testGit(t, root, "show", "--name-status", "--no-renames", "--format=", "HEAD~1")
+	names := reviewtest.Git(t, root, "show", "--name-status", "--no-renames", "--format=", "HEAD~1")
 	if names != "A\ttruths/universal/retry-backoff.md" {
 		t.Errorf("copy commit records more than the universal file:\n%s", names)
 	}
-	if got := testGit(t, root, "log", "-1", "--format=%s"); got != "edit truth universal/universal-retry-backoff" {
+	if got := reviewtest.Git(t, root, "log", "-1", "--format=%s"); got != "edit truth universal/universal-retry-backoff" {
 		t.Errorf("edit commit subject = %q, want the universal artifact's", got)
 	}
-	if committed := testGit(t, root, "show", "HEAD:truths/universal/retry-backoff.md"); !strings.Contains(committed, "Rewritten for every project.") {
+	if committed := reviewtest.Git(t, root, "show", "HEAD:truths/universal/retry-backoff.md"); !strings.Contains(committed, "Rewritten for every project.") {
 		t.Errorf("edit commit does not carry what the editor wrote:\n%s", committed)
 	}
-	if st := testGit(t, root, "status", "--porcelain", "-uall"); st != "" {
+	if st := reviewtest.Git(t, root, "status", "--porcelain", "-uall"); st != "" {
 		t.Errorf("store dirty after the gesture:\n%s", st)
 	}
 
@@ -250,7 +261,7 @@ func TestUniversalPromoteRefusals(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Setenv("VISUAL", c.visual)
 			t.Setenv("EDITOR", "")
-			head := testGit(t, root, "rev-parse", "HEAD")
+			head := reviewtest.Git(t, root, "rev-parse", "HEAD")
 
 			m, cmd := selectArtifact(t, c.id).update(universalKey)
 			msgs := drainCmd(cmd)
@@ -264,10 +275,10 @@ func TestUniversalPromoteRefusals(t *testing.T) {
 			if m.pendingCommits != 0 {
 				t.Errorf("pendingCommits = %d after a refusal", m.pendingCommits)
 			}
-			if now := testGit(t, root, "rev-parse", "HEAD"); now != head {
+			if now := reviewtest.Git(t, root, "rev-parse", "HEAD"); now != head {
 				t.Errorf("HEAD moved on a refusal: %s -> %s", head, now)
 			}
-			if st := testGit(t, root, "status", "--porcelain", "-uall"); st != "" {
+			if st := reviewtest.Git(t, root, "status", "--porcelain", "-uall"); st != "" {
 				t.Errorf("refusal wrote to the store:\n%s", st)
 			}
 		})
@@ -289,10 +300,10 @@ func TestUniversalPromoteRefusesSymlinkSource(t *testing.T) {
 	if err := os.Symlink(private, filepath.Join(root, "truths", "loom", "leak.md")); err != nil {
 		t.Fatal(err)
 	}
-	testGit(t, root, "add", "-A")
-	testGit(t, root, "commit", "-m", "commit a symlinked truth")
+	reviewtest.Git(t, root, "add", "-A")
+	reviewtest.Git(t, root, "commit", "-m", "commit a symlinked truth")
 	t.Setenv("VISUAL", "true")
-	head := testGit(t, root, "rev-parse", "HEAD")
+	head := reviewtest.Git(t, root, "rev-parse", "HEAD")
 
 	m, cmd := selectArtifact(t, "loom-leak").update(universalKey)
 	msgs := drainCmd(cmd)
@@ -308,10 +319,10 @@ func TestUniversalPromoteRefusesSymlinkSource(t *testing.T) {
 	if _, err := os.Lstat(filepath.Join(root, "truths", "universal", "leak.md")); !os.IsNotExist(err) {
 		t.Errorf("destination written from a symlinked source: %v", err)
 	}
-	if now := testGit(t, root, "rev-parse", "HEAD"); now != head {
+	if now := reviewtest.Git(t, root, "rev-parse", "HEAD"); now != head {
 		t.Errorf("HEAD moved on a refusal: %s -> %s", head, now)
 	}
-	if st := testGit(t, root, "status", "--porcelain", "-uall"); st != "" {
+	if st := reviewtest.Git(t, root, "status", "--porcelain", "-uall"); st != "" {
 		t.Errorf("refusal wrote to the store:\n%s", st)
 	}
 }
@@ -325,8 +336,8 @@ func TestUniversalPromoteUncommittedCopyOpensNoEditor(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte("truths/universal/\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	testGit(t, root, "add", "--", filepath.Join(root, ".gitignore"))
-	testGit(t, root, "commit", "-m", "ignore truths/universal/")
+	reviewtest.Git(t, root, "add", "--", filepath.Join(root, ".gitignore"))
+	reviewtest.Git(t, root, "commit", "-m", "ignore truths/universal/")
 	opened := filepath.Join(t.TempDir(), "opened")
 	editor := filepath.Join(t.TempDir(), "editor.sh")
 	if err := os.WriteFile(editor, []byte("#!/bin/sh\ntouch \"$OPENED\"\n"), 0o755); err != nil {
@@ -354,140 +365,175 @@ func TestUniversalPromoteUncommittedCopyOpensNoEditor(t *testing.T) {
 	}
 }
 
-// TestUniversalPromoteRefusesMissingFrontmatter: the loader lists only files
-// with frontmatter, but the gesture re-reads the source through the store, so a
-// truth rewritten after the list loaded — its frontmatter removed, or left
-// unclosed — has nowhere to carry scope: universal, promoted_from: and related:. The
-// gesture refuses it on the status line rather than filing a universal truth
-// with no provenance.
-func TestUniversalPromoteRefusesMissingFrontmatter(t *testing.T) {
-	cases := map[string]string{
-		"none":         "## Claim\n\nloom retries webhooks.\n",
-		"unterminated": "---\nid: loom-retry-backoff\nscope: loom\n\n## Claim\n\nloom retries webhooks.\n",
-	}
-	for name, rewritten := range cases {
-		t.Run(name, func(t *testing.T) {
-			root, arts := seedUniversalStore(t)
-			art := arts["loom-retry-backoff"]
-			t.Setenv("VISUAL", "true")
-			m := selectArtifact(t, art.ID)
-			if err := os.WriteFile(art.Path, []byte(rewritten), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			testGit(t, root, "add", "-A")
-			testGit(t, root, "commit", "-m", "rewrite the truth after the list loaded")
-			head := testGit(t, root, "rev-parse", "HEAD")
+// TestGesturesRefuseAStaleArtifact: the view holds what it loaded, and a second
+// reviewer may have edited or moved the file since. Each gesture refuses rather
+// than act on what is no longer there, leaves the other reviewer's version
+// alone, and reloads the list so the next look is at the store as it is.
+func TestGesturesRefuseAStaleArtifact(t *testing.T) {
+	const candidate, truth = "loom-notify-state-default-path", "loom-retry-backoff"
+	for _, c := range []struct{ name, key, id, failed string }{
+		{"promote", "p", candidate, "promote failed: "},
+		{"reject", "x", candidate, "reject failed: "},
+		{"edit", "e", candidate, "edit failed: "},
+		{"universal", "u", truth, "promote to universal failed: "},
+	} {
+		for _, gone := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s gone=%v", c.name, gone), func(t *testing.T) {
+				root, arts := seedUniversalStore(t)
+				t.Setenv("VISUAL", "true")
+				m := selectArtifact(t, c.id)
+				path, want := arts[c.id].Path, "has changed since it was read"
+				if gone {
+					want = "is gone"
+					if err := os.Remove(path); err != nil {
+						t.Fatal(err)
+					}
+				} else if err := os.WriteFile(path, []byte(arts[c.id].Body+"\nEdited elsewhere.\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				reviewtest.Git(t, root, "commit", "-qam", "another reviewer")
 
-			m, cmd := m.update(universalKey)
-			msgs := drainCmd(cmd)
-			if len(msgs) != 1 {
-				t.Fatalf("refusal dispatched %d messages, want only the status line: %+v", len(msgs), msgs)
-			}
-			if status, ok := msgs[0].(statusMsg); !ok || !strings.Contains(string(status), "no frontmatter block") {
-				t.Errorf("status = %v, want the missing-frontmatter refusal", msgs[0])
-			}
-			if m.pendingCommits != 0 {
-				t.Errorf("pendingCommits = %d after a refusal", m.pendingCommits)
-			}
-			if _, err := os.Stat(filepath.Join(root, "truths", "universal", "retry-backoff.md")); !os.IsNotExist(err) {
-				t.Errorf("destination written without frontmatter: %v", err)
-			}
-			if now := testGit(t, root, "rev-parse", "HEAD"); now != head {
-				t.Errorf("HEAD moved on a refusal: %s -> %s", head, now)
-			}
-			if st := testGit(t, root, "status", "--porcelain", "-uall"); st != "" {
-				t.Errorf("refusal wrote to the store:\n%s", st)
-			}
-		})
-	}
-}
-
-// TestUniversalFrontmatterKeepsOneOfEach: a promoted file carries exactly one
-// id:, one scope: and one promoted_from:, whatever duplicates the source had,
-// and a source with no id: or scope: still gets them. A source with no complete
-// frontmatter block is an error, not a pass-through.
-func TestUniversalFrontmatterKeepsOneOfEach(t *testing.T) {
-	in := "---\nid: loom-x\nscope: loom\npromoted_from: old\nscope: loom\nid: loom-x\n---\n\nscope: loom stays in prose\n"
-	want := "---\nid: universal-x\nscope: universal\npromoted_from: loom\nrelated:\n  - loom/x.md\n---\n\nscope: loom stays in prose\n"
-	if got, err := universalFrontmatter(in, "loom", "x.md"); err != nil || got != want {
-		t.Errorf("universalFrontmatter =\n%q, %v\nwant\n%q", got, err, want)
-	}
-	bare := "---\ntitle: t\n---\nbody\n"
-	if got, err := universalFrontmatter(bare, "loom", "x.md"); err != nil ||
-		got != "---\ntitle: t\nid: universal-x\nscope: universal\npromoted_from: loom\nrelated:\n  - loom/x.md\n---\nbody\n" {
-		t.Errorf("universalFrontmatter without id: or scope: =\n%q, %v", got, err)
-	}
-	for _, body := range []string{"body only\n", "---\nid: x\nscope: loom\nbody\n"} {
-		if got, err := universalFrontmatter(body, "loom", "x.md"); err == nil {
-			t.Errorf("universalFrontmatter(%q) = %q, want an error", body, got)
+				m, cmd := m.update(keyPress(c.key))
+				if status := string(msgOf[statusMsg](t, cmd)); !strings.HasPrefix(status, c.failed) || !strings.Contains(status, want) {
+					t.Errorf("status = %q, want %q and %q", status, c.failed, want)
+				}
+				msgOf[knowledgeLoadedMsg](t, cmd)
+				if m.pendingCommits != 0 {
+					t.Errorf("pendingCommits = %d after a refusal", m.pendingCommits)
+				}
+				if subject := reviewtest.Git(t, root, "log", "-1", "--format=%s"); subject != "another reviewer" {
+					t.Errorf("HEAD = %q, want nothing committed on top", subject)
+				}
+				if st := reviewtest.Git(t, root, "status", "--porcelain", "-uall"); st != "" {
+					t.Errorf("refusal wrote to the store:\n%s", st)
+				}
+			})
 		}
 	}
 }
 
-// TestUniversalFrontmatterLinksSource: the project truth is appended to
-// whatever related: the source already carries, in the form it carries it, and
-// sub-fields of other keys pass through. A bare entry names a sibling of the
-// project truth, so it is scoped to the project once the file sits in
-// universal/; an entry that already carries a scope is left alone.
-func TestUniversalFrontmatterLinksSource(t *testing.T) {
-	const head = "---\nid: loom-x\nscope: loom\n"
-	const out = "---\nid: universal-x\nscope: universal\npromoted_from: loom\n"
-	const tail = "verified_at: 2026-01-01\n---\nbody\n"
-	cases := map[string]struct{ in, want string }{
-		"block list": {
-			head + "related:\n  - a.md\n  - forge/b.md\n" + tail,
-			out + "related:\n  - loom/a.md\n  - forge/b.md\n  - loom/x.md\n" + tail,
-		},
-		"block list at column zero": {
-			head + "related:\n- a.md\n" + tail,
-			out + "related:\n- loom/a.md\n- loom/x.md\n" + tail,
-		},
-		"block list closing the frontmatter": {
-			head + "related:\n  - a.md\n---\nbody\n",
-			out + "related:\n  - loom/a.md\n  - loom/x.md\n---\nbody\n",
-		},
-		"block list quoted and commented": {
-			head + "related:\n  -  \"a.md\" # sibling\n  - 'forge/b.md'\n  # aside\n" + tail,
-			out + "related:\n  -  \"loom/a.md\" # sibling\n  - 'forge/b.md'\n  # aside\n  - loom/x.md\n" + tail,
-		},
-		"block list tab-separated comment holding a slash": {
-			head + "related:\n  - a.md\t# see docs/schema.md\n" + tail,
-			out + "related:\n  - loom/a.md\t# see docs/schema.md\n  - loom/x.md\n" + tail,
-		},
-		"empty key": {
-			head + "related:\n" + tail,
-			out + "related:\n  - loom/x.md\n" + tail,
-		},
-		"null": {
-			head + "related: ~\n" + tail,
-			out + "related:\n  - loom/x.md\n" + tail,
-		},
-		"empty flow list": {
-			head + "related: []\n" + tail,
-			out + "related: [loom/x.md]\n" + tail,
-		},
-		"flow list": {
-			head + "related: [a.md,forge/b.md]\n" + tail,
-			out + "related: [loom/a.md, forge/b.md, loom/x.md]\n" + tail,
-		},
-		"scalar": {
-			head + "related: a.md\n" + tail,
-			out + "related:\n  - loom/a.md\n  - loom/x.md\n" + tail,
-		},
-		"scoped scalar": {
-			head + "related: forge/b.md\n" + tail,
-			out + "related:\n  - forge/b.md\n  - loom/x.md\n" + tail,
-		},
-		"none": {
-			head + "evidence:\n  - path: internal/x.go\nverified_at: 2026-01-01\n---\nbody\n",
-			out + "evidence:\n  - path: internal/x.go\nverified_at: 2026-01-01\nrelated:\n  - loom/x.md\n---\nbody\n",
-		},
+// TestGestureDoesNotWaitForAReviewInFlight: a gesture runs on the update loop,
+// where waiting out a filing would freeze the frame.
+func TestGestureDoesNotWaitForAReviewInFlight(t *testing.T) {
+	root, art := reviewtest.SeedGitCandidate(t)
+	r, err := review.Open(0)
+	if err != nil {
+		t.Fatal(err)
 	}
-	for name, c := range cases {
-		t.Run(name, func(t *testing.T) {
-			if got, err := universalFrontmatter(c.in, "loom", "x.md"); err != nil || got != c.want {
-				t.Errorf("universalFrontmatter =\n%q, %v\nwant\n%q", got, err, c.want)
+	var m knowledgeModel
+	m.setArtifacts([]Artifact{art})
+	start := time.Now()
+	_, cmd := m.promote()
+	if waited := time.Since(start); waited > time.Second {
+		t.Errorf("the gesture waited %s for the lock", waited)
+	}
+	if status := string(msgOf[statusMsg](t, cmd)); !strings.Contains(status, "another review is in progress") {
+		t.Errorf("status = %q, want the lock's refusal", status)
+	}
+	if st := reviewtest.Git(t, root, "status", "--porcelain"); st != "" {
+		t.Errorf("refusal wrote to the store:\n%s", st)
+	}
+	r.Close()
+	if _, cmd := m.promote(); !strings.Contains(string(msgOf[statusMsg](t, cmd)), "promoted → ") {
+		t.Error("the gesture is still refused once the lock is released")
+	}
+}
+
+// TestReviewWhileTheEditorIsOpen: an editor holds no lock, so another review can
+// land on the artifact before the person saves. The save is refused, the other
+// reviewer's version stands and the draft keeps what was typed. The rewrite that
+// opens after a copy to universal is the same edit.
+func TestReviewWhileTheEditorIsOpen(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		key  tea.KeyMsg
+		id   string
+		ref  string
+	}{
+		{"edit", keyPress("e"), "loom-retry-backoff", "truths/loom/retry-backoff.md"},
+		{"universal rewrite", universalKey, "loom-retry-backoff", "truths/universal/retry-backoff.md"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			root, _ := seedUniversalStore(t)
+			dir := t.TempDir()
+			opened, saved := filepath.Join(dir, "opened"), filepath.Join(dir, "saved")
+			editor := filepath.Join(dir, "editor.sh")
+			script := "#!/bin/sh\ntouch \"$OPENED\"\n" +
+				"while [ ! -e \"$SAVED\" ]; do sleep 0.05; done\n" +
+				"printf '\\nMine.\\n' >> \"$1\"\n"
+			if err := os.WriteFile(editor, []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("OPENED", opened)
+			t.Setenv("SAVED", saved)
+			t.Setenv("VISUAL", editor)
+
+			path := filepath.Join(root, c.ref)
+			var theirs string
+			reviewed := make(chan error, 1)
+			go func() {
+				// The editor is let go whatever happens, or the program would wait on it.
+				defer os.WriteFile(saved, nil, 0o644)
+				for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+					if _, err := os.Stat(opened); err == nil {
+						break
+					} else if time.Now().After(deadline) {
+						reviewed <- fmt.Errorf("the editor never opened: %w", err)
+						return
+					}
+				}
+				body, err := os.ReadFile(path)
+				if err != nil {
+					reviewed <- err
+					return
+				}
+				theirs = string(body) + "\nTheirs.\n"
+				_, err = review.Do(review.Request{Action: review.ActionEdit, Ref: c.ref,
+					Revision: knowledge.RevisionOf(body), Body: theirs})
+				reviewed <- err
+			}()
+
+			h := runGesture(t, c.key, c.id)
+			if err := <-reviewed; err != nil {
+				t.Fatalf("the review made while the editor was open: %v", err)
+			}
+			if h.edited == nil {
+				t.Fatal("the edit never reported")
+			}
+			mine := strings.TrimSuffix(theirs, "\nTheirs.\n") + "\nMine.\n"
+			wantDraft(t, *h.edited, h.edited.draft, mine)
+			if !strings.Contains(h.app.status, "has changed since it was read") {
+				t.Errorf("status = %q, want the stale refusal", h.app.status)
+			}
+			if got, err := os.ReadFile(path); err != nil || string(got) != theirs {
+				t.Errorf("the other reviewer's version is gone (%v):\n%s", err, got)
+			}
+			if got := reviewtest.Git(t, root, "show", "HEAD:"+c.ref); got+"\n" != theirs {
+				t.Errorf("HEAD holds:\n%s", got)
+			}
+			if st := reviewtest.Git(t, root, "status", "--porcelain", "-uall"); st != "" {
+				t.Errorf("the refused save left the store dirty:\n%s", st)
+			}
+			listed := false
+			for _, a := range h.app.knowledge.artifacts {
+				listed = listed || a.Path == path && a.Body == theirs
+			}
+			if !listed {
+				t.Error("the list was not reloaded with the other reviewer's version")
 			}
 		})
+	}
+}
+
+// TestGestureFailuresStripTerminalControls: a refusal carries the item's
+// filename, which nothing has checked.
+func TestGestureFailuresStripTerminalControls(t *testing.T) {
+	_, art := reviewtest.SeedGitCandidate(t)
+	art.Path = filepath.Join(filepath.Dir(art.Path), "x\x1b]0;owned\x07.md")
+	var m knowledgeModel
+	m.setArtifacts([]Artifact{art})
+	_, cmd := m.promote()
+	if status := string(msgOf[statusMsg](t, cmd)); strings.ContainsAny(status, "\x1b\x07") || !strings.HasPrefix(status, "promote failed: ") {
+		t.Errorf("status = %q", status)
 	}
 }

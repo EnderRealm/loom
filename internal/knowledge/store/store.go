@@ -73,10 +73,10 @@ func abs(path string) string {
 func (t *Tx) relative(path string) (string, error) {
 	rel, err := filepath.Rel(t.rootAbs, abs(path))
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return "", fmt.Errorf("%s is outside the knowledge store %s", shortenPath(path), shortenPath(t.root))
+		return "", fmt.Errorf("%s is outside the knowledge store %s", ShortenPath(path), ShortenPath(t.root))
 	}
 	if isGitPath(rel) {
-		return "", fmt.Errorf("%s is inside the store's own git repository", shortenPath(path))
+		return "", fmt.Errorf("%s is inside the store's own git repository", ShortenPath(path))
 	}
 	if err := t.noSymlinks(rel); err != nil {
 		return "", err
@@ -109,7 +109,7 @@ func (t *Tx) noSymlinks(rel string) error {
 		}
 		if info.Mode()&fs.ModeSymlink != 0 {
 			return fmt.Errorf("%s is a symlink, which the knowledge store does not write through",
-				shortenPath(filepath.Join(t.root, partial)))
+				ShortenPath(filepath.Join(t.root, partial)))
 		}
 	}
 	return nil
@@ -130,7 +130,7 @@ func noHardLinks(path string, info fs.FileInfo) error {
 		return nil
 	}
 	return fmt.Errorf("%s has %d hard links, which the knowledge store does not write through",
-		shortenPath(path), st.Nlink)
+		ShortenPath(path), st.Nlink)
 }
 
 // isGitPath reports whether any component of a store-relative path names .git.
@@ -288,8 +288,8 @@ func (t *Tx) Append(path, text string) error {
 	return nil
 }
 
-// Touch declares a path that was mutated outside the Tx — by $EDITOR, or by any
-// other process the caller handed the file to — so that it is committed with the
+// Touch declares a path that was mutated outside the Tx — by a
+// process the caller handed the file to — so that it is committed with the
 // rest of the unit of work. It performs no write of its own, but it is still the
 // store that decides which paths a unit of work may name, so a path outside the
 // store or inside its repository is refused here as it would be for a write.
@@ -305,7 +305,7 @@ func (t *Tx) Touch(path string) error {
 	// this covers a declared path that resolved to the whole store.
 	if info, err := t.dir.Stat(rel); err == nil {
 		if info.IsDir() {
-			return fmt.Errorf("%s is a directory, not a file the store can record", shortenPath(path))
+			return fmt.Errorf("%s is a directory, not a file the store can record", ShortenPath(path))
 		}
 		if err := noHardLinks(path, info); err != nil {
 			return err
@@ -407,7 +407,7 @@ func ApplyDeferred(root, message string, fn func(*Tx) error) (Commit, error) {
 		// with a SCHEMA.md and a log.md that no writer here produces, and one that
 		// materialized a wrong root would scatter a half-store across it, the same
 		// reason Append never creates the file it appends to.
-		err = fmt.Errorf("knowledge store %s: %w", shortenPath(root), err)
+		err = fmt.Errorf("knowledge store %s: %w", ShortenPath(root), err)
 		logFailure(message, err)
 		return noCommit, err
 	}

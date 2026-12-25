@@ -8,7 +8,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 	"unicode"
 
@@ -197,7 +196,7 @@ func commitKnowledge(root string, paths, droppable []string, message string) (co
 	kept := append([]string{}, paths...)
 	for _, p := range droppable {
 		if _, err := runGit(root, "check-ignore", "-q", "--", p); err == nil {
-			appendKnowledgeGitLog(message + ": dropping ignored path " + shortenPath(p))
+			appendKnowledgeGitLog(message + ": dropping ignored path " + ShortenPath(p))
 			continue
 		}
 		kept = append(kept, p)
@@ -222,7 +221,7 @@ func commitKnowledge(root string, paths, droppable []string, message string) (co
 		return false, fmt.Errorf("git add: %s", gitCause(out, err))
 	}
 	// A unit of work can name a path it did not change: Touch declares a file
-	// $EDITOR was handed and may have left alone, and an op that failed has
+	// another process was handed and may have left alone, and an op that failed has
 	// already recorded its path. Committing an empty pathspec is git's "nothing to
 	// commit" — an exit status this would report as a failed record, and log, for
 	// a gesture where nothing was lost. diff --cached exits 0 when nothing is
@@ -309,19 +308,35 @@ func pushKnowledge(root string) error {
 	return nil
 }
 
-// commitMu serializes one process's commits. ApplyDeferred lets a caller hold
-// several units of work's commits at once — the TUI's gestures run theirs as a
-// tea.Cmd, so two of them can be in flight together rather than ordered by the
-// update loop — and two concurrent `git add`/`commit` in one repo contend on
-// index.lock, which git answers by failing rather than waiting. The push is
-// inside the lock too, for its own reason: git takes no index.lock for it, but
-// two pushes of one branch race and the loser comes back non-fast-forward. It is
-// also the dominant queueing cost — what a second gesture waits for is the
-// first's commit and push, not its commit alone. In-process only: the LaunchAgent
-// sweep is a separate process, and gitTimeout stays the backstop there. That
-// queueing is paid off the update loop, so it costs latency and not
-// responsiveness.
-var commitMu sync.Mutex
+// commitLockWait bounds the wait for a commit in progress elsewhere. One holder
+// runs the sum gitTimeout describes at worst, and normally a second or two.
+const commitLockWait = 2 * time.Minute
+
+// lockCommits serializes the store's commits and pushes across every loom
+// process, returning the release. ApplyDeferred lets commits be in flight
+// together — the TUI's gestures run theirs as a tea.Cmd, and `loom knowledge
+// review` commits beside them — and two concurrent `git add`/`commit` in one repo
+// contend on index.lock, which git answers by failing rather than waiting. The
+// commits are path-scoped, so no later one would pick up what the loser moved.
+// The push is inside the lock too: two pushes of one branch race and the loser
+// comes back non-fast-forward. That makes it the dominant queueing cost, paid
+// off the TUI's update loop.
+//
+// The lock is on the store's .git rather than on the store, whose own flock is
+// the review lock: a TUI gesture lets go of that one before it commits. A store
+// with no .git has nothing to lock and commitKnowledge says why. A holder that
+// outlasts the wait is not a reason to leave the work unrecorded, so the commit
+// is tried all the same and git's own lock decides.
+func lockCommits(root, message string) (release func()) {
+	f, err := Flock(filepath.Join(root, ".git"), commitLockWait)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			appendKnowledgeGitLog(message + ": committing without the store's commit lock: " + err.Error())
+		}
+		return func() {}
+	}
+	return func() { f.Close() }
+}
 
 // recordKnowledgeCommit commits one unit of work, publishes it, and returns the
 // zero Warn on success or the short reason the record fell short. Neither
@@ -331,9 +346,8 @@ var commitMu sync.Mutex
 // push that fails cannot reach that function's unstaging recovery: the commit
 // landed, and the local record is correct and complete.
 func recordKnowledgeCommit(root string, paths, droppable []string, message string) Warn {
-	commitMu.Lock()
-	defer commitMu.Unlock()
 	message = SanitizeRecord(message)
+	defer lockCommits(root, message)()
 	committed, err := commitKnowledge(root, paths, droppable, message)
 	if err != nil {
 		reason := logFailure(message, err)
@@ -472,11 +486,11 @@ func shortGit(out string) string {
 	return truncate(flattenRecord(first), gitReasonMax)
 }
 
-// shortenPath and truncate are the TUI's display helpers, duplicated here
-// rather than imported: the store is written by the CLI too, and importing
-// internal/tui for two string functions would drag the whole fullscreen model
-// in behind them.
-func shortenPath(p string) string {
+// ShortenPath writes a path under the home directory with a ~, for a message.
+// It and truncate are the TUI's display helpers, duplicated here rather than
+// imported: the store is written by the CLI too, and importing internal/tui for
+// two string functions would drag the whole fullscreen model in behind them.
+func ShortenPath(p string) string {
 	home, err := os.UserHomeDir()
 	if err == nil && home != "" && strings.HasPrefix(p, home) {
 		return "~" + p[len(home):]

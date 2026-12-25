@@ -39,7 +39,7 @@ const unmodeledFieldMax = 64
 
 // unmodeledFieldDisallowed matches every rune outside the conservative name
 // grammar the knowledge store already holds its interpolated fields to
-// (logFieldDisallowed, internal/tui/candidate.go). A decoder field path is
+// (logFieldDisallowed, internal/knowledge/review/archive.go). A decoder field path is
 // usually one of our own struct tags, but a map key decoded from the transcript
 // can reach it, and transcript text is data with no authority over what renders
 // it (docs/transcript-trust-and-redaction.md).

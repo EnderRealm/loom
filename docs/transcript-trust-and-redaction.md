@@ -132,6 +132,12 @@ agents, and `loom knowledge dupes` sends truth candidates' titles and claims to
 score and a path rather than a body, so what it puts in another agent's context
 is a pointer, not the text.
 
+`loom knowledge list`, `show` and `duplicates` print the store to another program
+on the host, as `loom sessions` does `summaries.db`: evidence notes, session ids,
+ticket titles and, from `show`, the whole artifact. `loom knowledge review` writes
+the text a caller sends it into the store, and a candidate's text into a ticket.
+Nothing on either path is redacted, and the consumer owns who sees it.
+
 The rule that follows:
 
 > Raw transcripts move only between a capturing host and its receiver, and

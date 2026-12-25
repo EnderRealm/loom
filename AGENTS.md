@@ -11,7 +11,7 @@ Subsystems, all driven by the single `loom` binary:
 - **transport** — the shipper (client) captures Claude Code, Codex CLI and Cursor CLI sessions and ships them to the receiver (server).
 - **summarizer** — folds `~/.loom/received/` into `~/.loom/summaries.db` (sqlite). The DB is a disposable derived artifact: there are no migrations; a schema bump is handled by `loom summarize --rebuild`.
 - **knowledge** — reads and writes the durable knowledge store at `~/.loom/knowledge/` (its own git repo): `loom knowledge`, and `loom relevant`, which ranks its artifacts against a ticket.
-- **tui** — `loom ui`, the dashboard over projects, sessions and knowledge, and where candidates are promoted or rejected.
+- **tui** — `loom ui`, the dashboard over projects, sessions and knowledge, and where candidates are promoted or rejected. `loom knowledge review` takes the same decisions from another program; both run on `internal/knowledge/review` (`docs/knowledge-review.md`).
 
 ## Repo layout
 

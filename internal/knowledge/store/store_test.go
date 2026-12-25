@@ -909,7 +909,7 @@ func TestApplyRefusesWritesOutsideTheStore(t *testing.T) {
 			if !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("err = %v, want a reason naming %q", err, tc.want)
 			}
-			if tc.want == outsideStore && !strings.Contains(err.Error(), root) && !strings.Contains(err.Error(), shortenPath(root)) {
+			if tc.want == outsideStore && !strings.Contains(err.Error(), root) && !strings.Contains(err.Error(), ShortenPath(root)) {
 				t.Errorf("err = %v, does not name the root it was held against", err)
 			}
 			if warn.NotCommitted != "" {
@@ -1193,7 +1193,7 @@ func TestApplyRefusesARootItCannotOpen(t *testing.T) {
 		if err == nil {
 			t.Fatalf("root %s was accepted", root)
 		}
-		if !strings.Contains(err.Error(), "knowledge store") || !strings.Contains(err.Error(), shortenPath(root)) {
+		if !strings.Contains(err.Error(), "knowledge store") || !strings.Contains(err.Error(), ShortenPath(root)) {
 			t.Errorf("err = %v, does not name the store it could not open", err)
 		}
 		if warn.NotCommitted != "" {

@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -592,5 +593,51 @@ It walks up.
 	wantSessions := []string{"91d979db-8c94-4f38-999b-90b028c5b543", "1bdf4151-b4d0-478b-8b95-22406f1dec91"}
 	if !reflect.DeepEqual(a.Sessions, wantSessions) {
 		t.Errorf("Sessions = %v, want %v", a.Sessions, wantSessions)
+	}
+}
+
+// TestParseArtifactEvidenceAndSources reads the entry shapes the store holds:
+// both evidence forms, folded and quoted text, keys in any order, a quoted
+// phrase followed by plain text that no YAML parser takes, and an entry that is
+// text alone.
+func TestParseArtifactEvidenceAndSources(t *testing.T) {
+	a := parseArtifact(`---
+id: loom-x
+evidence:
+  - path: a.go
+    line: 433-434
+    note: >-
+      folded: onto
+      one line
+  - note: 'it''s first'
+    path: b.go
+  - commit: abc1234
+    note: "Add gw", plugin v0.8.0
+    quote: not a field loom reads
+  - plain text
+sources:
+- session: s-1
+  project: loom
+  date: 2026-03-19 to 2026-03-22
+  role: found it
+    while looking elsewhere
+- ticket: loom/x-0001
+---
+`, "/tmp/x.md", "loom", "truths", StateCandidate)
+	wantEvidence := []Evidence{
+		{Path: "a.go", Line: "433-434", Note: "folded: onto one line"},
+		{Path: "b.go", Note: "it's first"},
+		{Commit: "abc1234", Note: `"Add gw", plugin v0.8.0`},
+		{Note: "plain text"},
+	}
+	if !slices.Equal(a.Evidence, wantEvidence) {
+		t.Errorf("Evidence = %+v\nwant %+v", a.Evidence, wantEvidence)
+	}
+	wantSources := []Source{
+		{Session: "s-1", Project: "loom", Date: "2026-03-19 to 2026-03-22", Role: "found it while looking elsewhere"},
+		{Ticket: "loom/x-0001"},
+	}
+	if !slices.Equal(a.Sources, wantSources) {
+		t.Errorf("Sources = %+v\nwant %+v", a.Sources, wantSources)
 	}
 }

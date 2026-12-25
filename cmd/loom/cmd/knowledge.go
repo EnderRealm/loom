@@ -59,6 +59,10 @@ func newKnowledgeCmd() *cobra.Command {
 		Use:   "knowledge",
 		Short: "Operate on the durable knowledge store",
 	}
+	cmd.AddCommand(newKnowledgeListCmd())
+	cmd.AddCommand(newKnowledgeShowCmd())
+	cmd.AddCommand(newKnowledgeDuplicatesCmd())
+	cmd.AddCommand(newKnowledgeReviewCmd())
 	cmd.AddCommand(newKnowledgeWriteCmd())
 	cmd.AddCommand(newKnowledgeScopeCmd())
 	cmd.AddCommand(newKnowledgeConflictsCmd())
@@ -254,22 +258,9 @@ func newKnowledgeWriteCmd() *cobra.Command {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			raw, err := io.ReadAll(cmd.InOrStdin())
-			if err != nil {
-				return fmt.Errorf("read plan: %w", err)
-			}
-			// Unknown keys refused at the parse: a mis-keyed field — content for
-			// body — would otherwise be dropped by the decoder, and the write it
-			// belonged to would truncate the file and commit that as deliberate.
-			// The Token check keeps Unmarshal's refusal of data after the plan.
 			var plan writePlan
-			dec := json.NewDecoder(bytes.NewReader(raw))
-			dec.DisallowUnknownFields()
-			if err := dec.Decode(&plan); err != nil {
-				return fmt.Errorf("parse plan: %w", err)
-			}
-			if _, err := dec.Token(); err != io.EOF {
-				return fmt.Errorf("parse plan: unexpected data after the plan")
+			if err := decodeStrict(cmd.InOrStdin(), "plan", &plan); err != nil {
+				return err
 			}
 			// Validated whole before anything is applied: a plan that names an
 			// op we would refuse half way through would leave the store holding
@@ -294,6 +285,27 @@ func newKnowledgeWriteCmd() *cobra.Command {
 			return applyErr
 		},
 	}
+}
+
+// decodeStrict reads the one JSON value on r into v; what names it in an error.
+// Unknown keys are refused at the parse: a mis-keyed field — content for body —
+// would otherwise be dropped by the decoder, and the write it belonged to would
+// truncate the file and commit that as deliberate. The Token check keeps
+// Unmarshal's refusal of data after the value.
+func decodeStrict(r io.Reader, what string, v any) error {
+	raw, err := io.ReadAll(r)
+	if err != nil {
+		return fmt.Errorf("read %s: %w", what, err)
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return fmt.Errorf("parse %s: %w", what, err)
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return fmt.Errorf("parse %s: unexpected data after the %s", what, what)
+	}
+	return nil
 }
 
 // gitkeepName is the placeholder that makes a new scope survive a clone: git

@@ -12,6 +12,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	"loom/internal/config"
+	"loom/internal/knowledge/review"
 	"loom/internal/knowledge/store"
 	"loom/internal/summaries"
 )
@@ -91,15 +92,19 @@ type knowledgeLoadedMsg []Artifact
 // knowledgeEditedMsg is an $EDITOR return: the reload the edit needs, carrying
 // the reason its commit did not land or was not published. One message rather
 // than two so a degraded commit reaches the status line without the reload
-// waiting on it. status is set instead when the edit never reached its commit —
-// the editor or the reload failed — since every path out of the edit's
-// ExecProcess has to land here or the count the quit drain waits on never
-// returns to zero.
+// waiting on it. status is set instead when the edit never reached its commit, or
+// the reload failed, since every path out of the edit's ExecProcess has to land
+// here or the count the quit drain waits on never returns to zero. draft is the
+// file holding text that was not saved, which status names.
 type knowledgeEditedMsg struct {
 	artifacts []Artifact
 	warn      store.Warn
 	status    string
+	draft     string
 }
+
+// draftStatusTime holds the line naming a kept draft: long enough to copy a path.
+const draftStatusTime = 30 * time.Second
 
 // knowledgeCommittedMsg is a promote or reject's deferred commit returning: the
 // git work ran off the update loop, so its outcome arrives here rather than at
@@ -233,6 +238,16 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// The edit's commit runs off the update loop too, inside ExecProcess's
 		// callback, so it is drained on the way out like a gesture's.
 		a.knowledge.pendingCommits--
+		if msg.draft != "" {
+			// The one outcome a held quit does not outrank: nothing else tells the
+			// person that what they typed was not saved, or where it is.
+			a.quitting = false
+			if msg.artifacts != nil {
+				a.knowledge.setArtifacts(msg.artifacts)
+			}
+			cmd := a.setStatus(msg.status, draftStatusTime)
+			return a, cmd
+		}
 		if a.quitting {
 			if a.knowledge.pendingCommits == 0 {
 				return a, tea.Quit
@@ -303,6 +318,9 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return a, nil
 			}
 			cmd := a.setStatus(msg.status, 3*time.Second)
+			if msg.stale {
+				cmd = tea.Batch(cmd, loadKnowledgeCmd())
+			}
 			return a, cmd
 		}
 		// The archive has landed: the count passes to the deferred commit, which
@@ -646,7 +664,7 @@ func (a App) helpLine() string {
 			return "↑↓ choose  │  enter file  │  esc/q cancel"
 		}
 		p := "p promote"
-		if s := a.knowledge.selected(); s != nil && s.Type == ticketType {
+		if s := a.knowledge.selected(); s != nil && s.Type == review.TicketType {
 			p = "p file"
 		}
 		if a.knowledge.showDetail {

@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,7 +11,9 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
+	"loom/internal/config"
 	"loom/internal/knowledge"
+	"loom/internal/knowledge/review"
 	"loom/internal/knowledge/store"
 )
 
@@ -202,10 +205,29 @@ func (m knowledgeModel) update(msg tea.Msg) (knowledgeModel, tea.Cmd) {
 	return m, nil
 }
 
+// reviewer takes the store's review lock for a gesture that runs on the update
+// loop, which must not wait there for a filing in flight: a lock held elsewhere
+// refuses the gesture. The gesture releases it once its files have moved, before
+// its commit, so that the next gesture is not refused for this one's push.
+func reviewer() (*review.Reviewer, error) { return review.Open(0) }
+
+// gestureFailed reports a gesture that did not land. A stale one also reloads
+// the list, since what it shows is no longer what the store holds.
+func gestureFailed(gesture string, err error) tea.Cmd {
+	line := sanitize(gesture + " failed: " + err.Error())
+	switch review.CodeOf(err) {
+	case review.CodeScopeMismatch, review.CodeUnsafeID:
+		line += " (e)" // the key that corrects it
+	case review.CodeStale:
+		return tea.Batch(statusCmd(line), loadKnowledgeCmd())
+	}
+	return statusCmd(line)
+}
+
 // promote and reject act on the selected candidate; both close the detail
 // sub-view and trigger a reload so the moved file leaves the list. edit shells
-// out to $EDITOR for any selected artifact, records what it wrote, and reloads
-// on return.
+// out to $EDITOR on a draft of any selected artifact, saves what it wrote, and
+// reloads on return.
 func (m knowledgeModel) promote() (knowledgeModel, tea.Cmd) {
 	a := m.selected()
 	if a == nil {
@@ -214,7 +236,7 @@ func (m knowledgeModel) promote() (knowledgeModel, tea.Cmd) {
 	if a.Status != "candidate" {
 		return m, statusCmd("only candidates can be promoted")
 	}
-	if a.Type == ticketType {
+	if a.Type == review.TicketType {
 		if m.inFlight[a.Path] {
 			return m, statusCmd(sanitize("already filing " + a.Title))
 		}
@@ -223,9 +245,14 @@ func (m knowledgeModel) promote() (knowledgeModel, tea.Cmd) {
 		// update loop and the chooser opens when it answers.
 		return m, tea.Batch(statusCmd(sanitize("checking "+a.Scope+" tickets for duplicates…")), checkTicketCmd(*a))
 	}
-	dest, commit, leftover, err := promoteCandidate(*a)
+	r, err := reviewer()
 	if err != nil {
-		return m, statusCmd("promote failed: " + err.Error())
+		return m, gestureFailed("promote", err)
+	}
+	defer r.Close()
+	dest, commit, leftover, err := r.Promote(*a)
+	if err != nil {
+		return m, gestureFailed("promote", err)
 	}
 	m.showDetail = false
 	m.pendingCommits++
@@ -253,9 +280,14 @@ func (m knowledgeModel) reject() (knowledgeModel, tea.Cmd) {
 	if a.Status != "candidate" {
 		return m, statusCmd("only candidates can be rejected")
 	}
-	_, commit, err := rejectCandidate(*a)
+	r, err := reviewer()
 	if err != nil {
-		return m, statusCmd("reject failed: " + err.Error())
+		return m, gestureFailed("reject", err)
+	}
+	defer r.Close()
+	_, commit, err := r.Reject(*a)
+	if err != nil {
+		return m, gestureFailed("reject", err)
 	}
 	m.showDetail = false
 	m.pendingCommits++
@@ -283,9 +315,8 @@ func commitCmd(commit store.Commit, status, notCommitted string) tea.Cmd {
 // promoteToUniversal copies the selected validated truth to truths/universal/,
 // linked back to the project truth it leaves in place, and, once the copy is
 // recorded, opens $EDITOR on the universal file for the project-agnostic
-// rewrite. The editor waits on the copy's commit rather than running beside it:
-// the edit commits from the editor's callback, and two units of work running
-// git against one store at once would race for its index lock.
+// rewrite. The editor waits on the copy's commit rather than running beside it, so
+// that the edit's commit never folds the promotion into it.
 func (m knowledgeModel) promoteToUniversal() (knowledgeModel, tea.Cmd) {
 	a := m.selected()
 	if a == nil {
@@ -293,22 +324,31 @@ func (m knowledgeModel) promoteToUniversal() (knowledgeModel, tea.Cmd) {
 	}
 	// The artifact's own refusal is the one that applies when there is one, so it
 	// is checked before the editor, and both before anything is written.
-	if _, err := universalDest(KnowledgeRoot(), *a); err != nil {
-		return m, statusCmd("promote to universal failed: " + err.Error())
+	if _, err := review.UniversalDest(KnowledgeRoot(), *a); err != nil {
+		return m, gestureFailed("promote to universal", err)
 	}
 	// The rewrite is half the gesture, and copying a truth with no editor to
 	// rewrite it would leave a project claim filed as universal.
 	if editorFromEnv() == "" {
 		return m, statusCmd("$VISUAL/$EDITOR not set")
 	}
-	dest, commit, err := promoteUniversal(*a)
+	r, err := reviewer()
 	if err != nil {
-		return m, statusCmd("promote to universal failed: " + err.Error())
+		return m, gestureFailed("promote to universal", err)
+	}
+	defer r.Close()
+	dest, commit, err := r.PromoteUniversal(*a)
+	if err != nil {
+		return m, gestureFailed("promote to universal", err)
 	}
 	universal := *a
 	universal.Path = dest
 	universal.Scope = knowledge.UniversalScope
-	universal.ID = universalID(filepath.Base(dest))
+	// The rewrite is an edit of the copy as written, so its text is read back. A
+	// copy that cannot be read, or changes before the editor opens, no longer
+	// matches and the edit is refused for it.
+	body, _ := os.ReadFile(dest)
+	universal = universal.WithBody(string(body))
 	m.showDetail = false
 	m.pendingCommits++
 	status := "promoted → " + shortenPath(dest)
@@ -335,53 +375,114 @@ func (m knowledgeModel) edit() (knowledgeModel, tea.Cmd) {
 	return m.editArtifact(*a)
 }
 
-// editArtifact runs $EDITOR on a and commits what it wrote.
+// editArtifact runs $EDITOR on a draft of a and saves what it wrote. The store's
+// own file is never handed to the editor: it stays open for as long as the
+// person likes, with no review lock held, and its save would overwrite whatever
+// was decided meanwhile.
 func (m knowledgeModel) editArtifact(a Artifact) (knowledgeModel, tea.Cmd) {
 	editor := editorFromEnv()
 	if editor == "" {
 		return m, statusCmd("$VISUAL/$EDITOR not set")
 	}
-	cmd := exec.Command(editor, a.Path)
-	edited := a
-	// The commit runs inside ExecProcess's callback, which bubbletea dispatches
-	// off the update loop, so it is counted like a gesture's: a quit that did not
-	// wait for it would kill the commit and leave what $EDITOR wrote as
-	// working-tree state nothing records. Every path out of the callback reports
-	// as knowledgeEditedMsg so the count always comes back down.
+	// Refused before the editor opens rather than after the person has typed.
+	if err := review.Unchanged(a); err != nil {
+		return m, gestureFailed("edit", err)
+	}
+	draft, err := writeDraft(a)
+	if err != nil {
+		return m, gestureFailed("edit", err)
+	}
+	// The save and its commit run inside ExecProcess's callback, which bubbletea
+	// dispatches off the update loop, so the edit is counted like a gesture's
+	// commit: a quit that did not wait for it would kill it. Every path out of the
+	// callback reports as knowledgeEditedMsg so the count always comes back down.
 	m.pendingCommits++
-	return m, tea.ExecProcess(cmd, func(err error) tea.Msg {
-		if err != nil {
-			return knowledgeEditedMsg{status: "editor exited: " + err.Error()}
-		}
-		warn := commitEdit(edited)
-		arts, e := LoadKnowledge()
-		if e != nil {
-			return knowledgeEditedMsg{status: "edited — reload failed: " + e.Error()}
-		}
-		return knowledgeEditedMsg{artifacts: arts, warn: warn}
+	return m, tea.ExecProcess(exec.Command(editor, draft), func(err error) tea.Msg {
+		return finishEdit(a, draft, err)
 	})
 }
 
-// commitEdit records an artifact $EDITOR has just written. The file was written
-// outside the store's Tx, so the path is declared rather than written and the
-// commit is the store's either way — which is what keeps the edit from being a
-// gesture with commit code of its own. Returns the zero Warn or the reason the
-// commit did not land or was not published, which degrades like every other
-// gesture: a status-line reason, the whole failure in knowledge-git.log, and
-// never a block on the reload. An editor quit without saving leaves nothing to
-// commit and is not a failure; the store decides that, since a declared path
-// that did not change is not an edit-only case.
-func commitEdit(a Artifact) store.Warn {
-	warn, err := store.Apply(gestureMessage("edit", a), func(tx *store.Tx) error {
-		return tx.Touch(a.Path)
-	})
-	if err != nil {
-		// The store refused to record the path at all — it is not in the store,
-		// or not content. Nothing was committed, so this degrades onto the status
-		// line like a failed commit rather than reading as a clean edit.
-		return store.Warn{NotCommitted: store.ShortReason(err)}
+// draftsDir holds the text of edits in progress and of those that could not be
+// saved. Under loom's state rather than the system's temporary directory, which
+// is cleared behind a person who comes back for a draft later.
+func draftsDir() string { return filepath.Join(config.Home(), "drafts") }
+
+// writeDraft puts a's text in a new draft. Its name is short because its path
+// has to fit the status line, and ends in .md for the editor.
+func writeDraft(a Artifact) (string, error) {
+	if err := os.MkdirAll(draftsDir(), 0o700); err != nil {
+		return "", err
 	}
-	return warn
+	f, err := os.CreateTemp(draftsDir(), "edit-*.md")
+	if err != nil {
+		return "", err
+	}
+	_, err = f.WriteString(a.Body)
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		os.Remove(f.Name())
+		return "", err
+	}
+	return f.Name(), nil
+}
+
+// finishEdit saves the draft an editor has left over the artifact it was made
+// from, commits it, and reloads. An editor quit without saving leaves the draft
+// as it was made, and that is nothing to save whatever became of the artifact
+// since. The save goes through the review rules, so an artifact somebody else
+// changed or moved while the editor was open is left alone; the draft is removed
+// only once its text is in the store or was never changed, and otherwise the
+// status line says where it is.
+func finishEdit(a Artifact, draft string, editorErr error) knowledgeEditedMsg {
+	body, err := os.ReadFile(draft)
+	switch {
+	case err != nil:
+		return knowledgeEditedMsg{status: sanitize("edit failed: " + err.Error())}
+	case string(body) == a.Body:
+		os.Remove(draft)
+		if editorErr != nil {
+			return knowledgeEditedMsg{status: sanitize("editor exited: " + editorErr.Error())}
+		}
+		return reloadEdited(store.Warn{})
+	case editorErr != nil:
+		return draftKept(draft, fmt.Errorf("editor exited: %w", editorErr))
+	}
+	commit, err := saveEdit(a, string(body))
+	if err != nil {
+		return draftKept(draft, err)
+	}
+	os.Remove(draft)
+	return reloadEdited(commit())
+}
+
+// saveEdit writes an edit under the review lock, which it can wait for: it runs
+// off the update loop. As with a gesture, the lock is released before the commit.
+func saveEdit(a Artifact, body string) (store.Commit, error) {
+	r, err := review.Open(review.LockWait)
+	if err != nil {
+		return nil, err
+	}
+	defer r.Close()
+	return r.Save(a, body)
+}
+
+// draftKept reports an edit that was not saved, the draft's path ahead of the
+// reason because the status line is cut to the window. The list is reloaded, since
+// the usual reason is that it is out of date.
+func draftKept(draft string, err error) knowledgeEditedMsg {
+	arts, _ := LoadKnowledge()
+	return knowledgeEditedMsg{artifacts: arts, draft: draft,
+		status: sanitize("edit not saved, draft kept at " + shortenPath(draft) + ": " + err.Error())}
+}
+
+func reloadEdited(warn store.Warn) knowledgeEditedMsg {
+	arts, err := LoadKnowledge()
+	if err != nil {
+		return knowledgeEditedMsg{status: sanitize("edited — reload failed: " + err.Error())}
+	}
+	return knowledgeEditedMsg{artifacts: arts, warn: warn}
 }
 
 func (m knowledgeModel) detailRows() int {

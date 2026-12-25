@@ -569,19 +569,8 @@ func walkAgentSlugSessions(root string, fn func(agent, slug, sid, path string, i
 	return nil
 }
 
-// TicketSnapshot is one reading of every ticket in every namespace, from the
-// local central store or, on a machine in tk's hosted mode, from its tk
-// server. Complete is false while tk could not account for every ticket, and
-// Diagnostics says why. Namespaces is every namespace read in full.
-type TicketSnapshot struct {
-	Tickets     []*ticket.Ticket
-	Complete    bool
-	Namespaces  []string
-	Diagnostics []string
-
-	skips  []ticket.FileSkip // a local reading's, which Diagnostics renders
-	hosted bool
-}
+// TicketSnapshot is the reading of the tk store the ticket views are built from.
+type TicketSnapshot struct{ tkclient.Snapshot }
 
 // LoadTicketSnapshot reads every namespace of the tk store once. It is the one
 // read behind every ticket view loom renders: the snapshot carries each epic's
@@ -591,54 +580,17 @@ type TicketSnapshot struct {
 // — the TUI owns the terminal, and the incompleteness travels in the snapshot
 // instead. Tickets read from a tk server carry no body or notes.
 func LoadTicketSnapshot() (*TicketSnapshot, error) {
-	return readTicketSnapshot(false)
-}
-
-// readTicketSnapshot is LoadTicketSnapshot, with the bodies and notes when
-// full is set. A local reading always has them.
-func readTicketSnapshot(full bool) (*TicketSnapshot, error) {
-	server, err := config.HostedTickets()
+	snap, err := tkclient.ReadSnapshot(false)
 	if err != nil {
 		return nil, err
 	}
-	if server.URL != "" {
-		client, err := tkclient.New(server)
-		if err != nil {
-			return nil, err
-		}
-		g, err := client.Graph(full)
-		if err != nil {
-			return nil, err
-		}
-		return &TicketSnapshot{
-			Tickets:     g.Tickets,
-			Complete:    g.Complete,
-			Namespaces:  g.Namespaces,
-			Diagnostics: g.Diagnostics,
-			hosted:      true,
-		}, nil
-	}
-	dir, err := config.CentralTicketsDir()
-	if err != nil {
-		return nil, err
-	}
-	snap, err := ticket.NewMultiStore(dir).Snapshot()
-	if err != nil {
-		return nil, err
-	}
-	return &TicketSnapshot{
-		Tickets:     snap.Tickets,
-		Complete:    snap.Complete,
-		Namespaces:  snap.Namespaces(),
-		Diagnostics: snap.Diagnostics(),
-		skips:       snap.Skips,
-	}, nil
+	return &TicketSnapshot{*snap}, nil
 }
 
 // namespaceFor resolves a project's checkout to its tk namespace and, for a
 // local store, the directory holding it. "" when nothing resolves.
 func (snap *TicketSnapshot) namespaceFor(projectPath string) (ns, dir string) {
-	if snap.hosted {
+	if snap.Hosted {
 		ns, _ = tkclient.ProjectForRepo(projectPath)
 		return ns, ""
 	}
@@ -681,10 +633,10 @@ func ticketSummaryFrom(snap *TicketSnapshot, projectPath string) *TicketSummary 
 		Priority:    map[int]int{},
 		Complete:    snap.Complete,
 	}
-	if snap.hosted {
+	if snap.Hosted {
 		s.Diagnostics = snap.Diagnostics
 	}
-	for _, skip := range snap.skips {
+	for _, skip := range snap.Skips {
 		if skip.Kind.DegradesEpicStatus() || skip.Project == project {
 			s.Diagnostics = append(s.Diagnostics, skipLine(skip))
 		}

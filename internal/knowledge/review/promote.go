@@ -1,8 +1,6 @@
-package tui
+package review
 
 import (
-	"fmt"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -19,20 +17,6 @@ var frontmatterKey = regexp.MustCompile(`^([a-z_]+):\s*(.*)$`)
 // relatedItem matches an entry of a related: block list, capturing its indent.
 var relatedItem = regexp.MustCompile(`^(\s*)-\s`)
 
-// pluralType maps a singular artifact type to the directory segment used in the
-// knowledge store (truth → truths, decision → decisions, ticket → tickets).
-func pluralType(t string) string {
-	switch t {
-	case "truth":
-		return "truths"
-	case "decision":
-		return "decisions"
-	case "ticket":
-		return "tickets"
-	}
-	return ""
-}
-
 // candidateKebab derives the validated filename stem from a candidate id by
 // stripping the leading "<scope>-" namespace. The validated tree keeps the full
 // id inside frontmatter but drops the scope prefix from the filename.
@@ -43,7 +27,7 @@ func candidateKebab(id, scope string) string {
 	return id
 }
 
-// promoteCandidate moves a candidate from _candidates/<type>s/<scope>/ to its
+// Promote moves a candidate from _candidates/<type>s/<scope>/ to its
 // validated home <type>s/<scope>/, cleaning candidate-only frontmatter (drops
 // extracted_at/extracted_by/scope_mismatch, flips status to validated, bumps
 // verified_at), and defers the commit of the written destination and the
@@ -58,24 +42,21 @@ func candidateKebab(id, scope string) string {
 // promotion landed and the Commit records it, but the candidate is still there
 // and resurfaces as a duplicate, which is no part of the commit's outcome. It
 // never overwrites an existing validated file, and it refuses a candidate whose
-// scope mismatch is unresolved or whose id does not yield a safe filename.
-func promoteCandidate(a Artifact) (dest string, commit store.Commit, leftover string, err error) {
-	plural := pluralType(a.Type)
-	if plural == "" {
-		return "", nil, "", fmt.Errorf("unknown type %q", a.Type)
-	}
-	if a.Type == ticketType {
+// scope mismatch is unresolved, whose id does not yield a safe filename, or
+// whose file is no longer the one loaded.
+func (r *Reviewer) Promote(a knowledge.Artifact) (dest string, commit store.Commit, leftover string, err error) {
+	if a.Type == TicketType {
 		// A ticket's validated home is tk, not a tickets/ tree in this store.
-		return "", nil, "", fmt.Errorf("a ticket candidate is filed into tk, not promoted")
+		return "", nil, "", refuse(CodeNotApplicable, "a ticket candidate is filed into tk, not promoted")
 	}
-	if a.Status != "candidate" {
-		return "", nil, "", fmt.Errorf("not a candidate")
+	if !isCandidate(a) {
+		return "", nil, "", refuse(CodeNotApplicable, "not a candidate")
 	}
 	// The validated tree derives scope from the directory and never reads the
 	// declaration again, so promoting past a scope_mismatch verdict would bury
 	// a file whose scope: disagrees with where it lives.
 	if declared, ok := unresolvedScopeMismatch(a.Body, a.Scope); ok {
-		return "", nil, "", fmt.Errorf("scope %q disagrees with directory %s — onboard it and move the file, or correct scope: (e)",
+		return "", nil, "", refuse(CodeScopeMismatch, "scope %q disagrees with directory %s — onboard it and move the file, or correct scope:",
 			logField(declared, logFieldScopeMax), a.Scope)
 	}
 	// The id is untrusted frontmatter, so the stem it yields is refused
@@ -87,15 +68,12 @@ func promoteCandidate(a Artifact) (dest string, commit store.Commit, leftover st
 	// or "loom--x" is refused as ".." or "-x" would be.
 	stem := candidateKebab(a.ID, a.Scope)
 	if !knowledge.ArtifactID.MatchString(stem) {
-		return "", nil, "", fmt.Errorf("id %q does not name a safe filename — correct id: (e)",
+		return "", nil, "", refuse(CodeUnsafeID, "id %q does not name a safe filename — correct id:",
 			logField(a.ID, logFieldIDMax))
 	}
-	// Resolved once and handed to the store: KnowledgeRoot() twice — once to
-	// build the paths, once inside Apply — is two answers waiting to differ.
-	root := KnowledgeRoot()
-	dest = filepath.Join(root, plural, a.Scope, stem+".md")
-	if _, err := os.Stat(dest); err == nil {
-		return "", nil, "", fmt.Errorf("%s already exists", shortenPath(dest))
+	dest = filepath.Join(r.root, knowledge.TypeDir(a.Type), a.Scope, stem+".md")
+	if err := unoccupied(dest); err != nil {
+		return "", nil, "", err
 	}
 	// The files move inside the closure, so a failed commit is reported rather
 	// than rolled back: undoing the move to keep history tidy would throw away the
@@ -104,7 +82,10 @@ func promoteCandidate(a Artifact) (dest string, commit store.Commit, leftover st
 	// whose ignore rules cover the validated tree fails the commit loudly
 	// rather than recording the candidate's removal alone.
 	written := false
-	commit, err = store.ApplyDeferred(root, gestureMessage("promote", a), func(tx *store.Tx) error {
+	commit, err = store.ApplyDeferred(r.root, Subject("promote", a), func(tx *store.Tx) error {
+		if err := unchanged(tx.ReadFile, a); err != nil {
+			return err
+		}
 		if err := tx.WriteFile(dest, []byte(promoteFrontmatter(a.Body))); err != nil {
 			return err
 		}
@@ -128,60 +109,57 @@ func promoteCandidate(a Artifact) (dest string, commit store.Commit, leftover st
 	return dest, commit, "", nil
 }
 
-// universalGesture names the promotion to universal in its commit subject,
+// UniversalGesture names the promotion to universal in its commit subject,
 // distinct from a candidate's promote.
-const universalGesture = "promote-universal"
+const UniversalGesture = "promote-universal"
 
-// universalDest is where promoteUniversal would file a in the store at root,
+// UniversalDest is where PromoteUniversal would file a in the store at root,
 // or the reason it refuses: anything but a validated truth in a project scope, or a universal
 // file already at the destination. Separate so the gesture can refuse on these
 // grounds before its own preconditions, with nothing written either way.
-func universalDest(root string, a Artifact) (string, error) {
+func UniversalDest(root string, a knowledge.Artifact) (string, error) {
 	if a.Type != "truth" {
-		return "", fmt.Errorf("only truths can be promoted to universal")
+		return "", refuse(CodeNotApplicable, "only truths can be promoted to universal")
 	}
 	if a.Scope == knowledge.UniversalScope {
-		return "", fmt.Errorf("already universal")
+		return "", refuse(CodeNotApplicable, "already universal")
 	}
 	// The status alone is frontmatter, which a file under _candidates/ can also
 	// claim; the directory is what makes the source a validated truth.
-	if a.Status != "validated" || filepath.Dir(a.Path) != filepath.Join(root, "truths", a.Scope) {
-		return "", fmt.Errorf("not a validated truth")
+	if a.Status != "validated" || a.State != knowledge.StateValidated {
+		return "", refuse(CodeNotApplicable, "not a validated truth")
 	}
 	dest := filepath.Join(root, "truths", knowledge.UniversalScope, filepath.Base(a.Path))
-	if _, err := os.Stat(dest); err == nil {
-		return "", fmt.Errorf("%s already exists", shortenPath(dest))
+	if err := unoccupied(dest); err != nil {
+		return "", err
 	}
 	return dest, nil
 }
 
-// promoteUniversal copies a validated truth from truths/<scope>/ to
+// PromoteUniversal copies a validated truth from truths/<scope>/ to
 // truths/universal/ under the same filename, leaving the project file
 // untouched as the verified instance the universal claim rests on: its
 // evidence paths and verify commands are relative to that project's root, so
 // it is the instance that can still be checked. The copy's frontmatter is
 // rewritten by universalFrontmatter — one store unit of work, its commit
-// deferred as promoteCandidate's is. The claim is not rewritten here: a
+// deferred as Promote's is. The claim is not rewritten here: a
 // universal truth is abstracted from the project one, which is the human's
-// rewrite in $EDITOR after this returns. Returns the destination path and the
-// Commit, nil only alongside an error. It refuses what universalDest refuses,
+// edit after this returns. Returns the destination path and the
+// Commit, nil only alongside an error. It refuses what UniversalDest refuses,
 // and never overwrites an existing universal file.
-func promoteUniversal(a Artifact) (string, store.Commit, error) {
-	// Resolved once, for promoteCandidate's reason.
-	root := KnowledgeRoot()
-	dest, err := universalDest(root, a)
+func (r *Reviewer) PromoteUniversal(a knowledge.Artifact) (string, store.Commit, error) {
+	dest, err := UniversalDest(r.root, a)
 	if err != nil {
 		return "", nil, err
 	}
-	commit, err := store.ApplyDeferred(root, gestureMessage(universalGesture, a), func(tx *store.Tx) error {
-		// Read again through the store rather than publishing a.Body: the load
-		// follows symlinks, so a source linked out of the store would otherwise
-		// copy whatever it points at into truths/universal/ and commit it.
-		body, err := tx.ReadFile(a.Path)
-		if err != nil {
+	commit, err := store.ApplyDeferred(r.root, Subject(UniversalGesture, a), func(tx *store.Tx) error {
+		// Compared through the store, whose reads refuse a symlink: the load
+		// follows one, so a source linked out of the store would otherwise copy
+		// whatever it points at into truths/universal/ and commit it.
+		if err := unchanged(tx.ReadFile, a); err != nil {
 			return err
 		}
-		promoted, err := universalFrontmatter(string(body), a.Scope, filepath.Base(a.Path))
+		promoted, err := universalFrontmatter(a.Body, a.Scope, filepath.Base(a.Path))
 		if err != nil {
 			return err
 		}
@@ -217,7 +195,7 @@ func universalFrontmatter(body, from, name string) (string, error) {
 	lines := strings.Split(body, "\n")
 	end := frontmatterEnd(lines)
 	if end < 0 {
-		return "", fmt.Errorf("no frontmatter block to rewrite")
+		return "", refuse(CodeNoFrontmatter, "no frontmatter block to rewrite")
 	}
 	source := from + "/" + name
 
@@ -334,159 +312,6 @@ func scopeRelated(entry, from string) string {
 		return entry
 	}
 	return lead + from + "/" + rest
-}
-
-// rejectCandidate moves a candidate into the _rejected/ archive, preserving its
-// contents and timestamped filename and commits the archive together with the
-// log.md entry that records the decision — the archive is the store's only
-// corpus of what was judged wrong, so it belongs in history rather than in
-// untracked working-tree state. The record is still the log.md entry alone and
-// stays independent of the archive, which is passed as droppable: a store that
-// gitignores the archive gets its record anyway. The commit is deferred like
-// promote's: the archive move has landed when it returns, and the returned
-// Commit performs the record and yields the reason it did not land or was not
-// published. Returns the destination path and that Commit, which is nil only
-// alongside an error.
-func rejectCandidate(a Artifact) (string, store.Commit, error) {
-	plural := pluralType(a.Type)
-	if plural == "" {
-		return "", nil, fmt.Errorf("unknown type %q", a.Type)
-	}
-	if a.Status != "candidate" {
-		return "", nil, fmt.Errorf("not a candidate")
-	}
-	root := KnowledgeRoot()
-	dest := filepath.Join(root, "_candidates", "_rejected", plural, a.Scope, filepath.Base(a.Path))
-	if _, err := os.Stat(dest); err == nil {
-		return "", nil, fmt.Errorf("%s already exists", shortenPath(dest))
-	}
-	// The source stays in the pathspec — its removal is a real change to the
-	// candidates tree — and the store drops it when it was never tracked. The
-	// archive is declared droppable: an ignored one leaves the pathspec instead
-	// of sinking the record, which is what keeps the decision independent of
-	// the archive's storage policy. The pathspec is file-granular, so a log.md
-	// entry nobody has committed is absorbed into this commit. Every writer of
-	// that file commits its own entry now, so what is left pending is an entry
-	// whose commit failed, which this then carries. Accepted: every writer
-	// shares one append-only file, and keeping the decision in log.md rather
-	// than in the archived file is what makes it durable.
-	logPath := filepath.Join(root, "log.md")
-	archived := false
-	commit, err := store.ApplyDeferred(root, gestureMessage("reject", a), func(tx *store.Tx) error {
-		if err := tx.Rename(a.Path, dest); err != nil {
-			return err
-		}
-		archived = true
-		tx.Droppable(dest)
-		return tx.Append(logPath, rejectLogEntry(a))
-	})
-	if err != nil {
-		// As with promote: once the file has moved, a failed record surfaces as
-		// a warning instead of undoing the archive. Only a failure before the
-		// move — the store has no log.md to append the decision to is the one
-		// after it — leaves the gesture itself unlanded.
-		if !archived {
-			return "", nil, err
-		}
-		return dest, withReason(commit, store.ShortReason(err)), nil
-	}
-	return dest, commit, nil
-}
-
-// withReason overrides a deferred commit's record reason while keeping the rest
-// of the store's own outcome: the part of a gesture that landed is still
-// committed and pushed, and a commit that landed unpublished has to reach the
-// status line too. The wrapper is deferred like the commit it wraps, since that
-// outcome is not known until it runs.
-func withReason(commit store.Commit, reason string) store.Commit {
-	return func() store.Warn {
-		w := commit()
-		w.NotCommitted = reason
-		return w
-	}
-}
-
-// rejectLogFormat is the store's log.md convention for a reject decision.
-const rejectLogFormat = "## [%s] reject %s | %s | %s candidate %s archived"
-
-// logEntryFixedRunes is the entry's scaffolding — the date plus the literal
-// text around the four fields — measured from the format itself, so editing the
-// format cannot silently invalidate the bounds below.
-var logEntryFixedRunes = len([]rune(fmt.Sprintf(rejectLogFormat, "2006-01-02", "", "", "", "")))
-
-// Per-field rune bounds for a reject log entry. Bounding each field before
-// composition is what keeps truncation per-field: a bound on the composed line
-// alone would cut the tail, and the tail is the scope, the type and the
-// basename. The basename's bound is derived rather than chosen, so the
-// worst-case entry — every field at its bound — still fits store.MessageMax
-// however the other three or the format change.
-const (
-	logFieldIDMax    = 50
-	logFieldScopeMax = 20
-	logFieldTypeMax  = 12
-)
-
-var logFieldBaseMax = store.MessageMax - logEntryFixedRunes - logFieldIDMax - logFieldScopeMax - logFieldTypeMax
-
-// logFieldDisallowed matches every rune outside the store's own name grammar
-// (SCHEMA.md § "Scope = project"), which every legitimate id, scope, type and
-// candidate filename already satisfies.
-var logFieldDisallowed = regexp.MustCompile(`[^A-Za-z0-9._-]`)
-
-// logFieldRunes allow-lists one interpolated field of a log.md entry. An
-// allow-list because log.md is rendered markdown — the store is also an Obsidian
-// vault — and a denylist of markdown and HTML constructs never closes: one
-// unterminated HTML comment from a frontmatter id hides every entry below
-// it, and an injected " | " misstates the entry's own field boundaries.
-// Disallowed runes become "?" rather than vanishing, so a rewritten field still
-// reads as an honest record of an odd value instead of a well-formed one.
-func logFieldRunes(s string) []rune {
-	return []rune(logFieldDisallowed.ReplaceAllString(s, "?"))
-}
-
-// logField bounds a field by runes, cutting the tail — the shape that suits a
-// value whose distinguishing part comes first.
-func logField(s string, max int) string {
-	field := logFieldRunes(s)
-	if len(field) <= max {
-		return string(field)
-	}
-	return string(field[:max-1]) + "…"
-}
-
-// logFieldTail bounds a field by runes, cutting the head. Used for the candidate
-// basename, which is "<id>--YYYYMMDD-HHMMSS.md": the id already has its own
-// field, so the timestamp suffix is the basename's whole marginal value, and a
-// tail cut would drop exactly the discriminator the basename is in the entry for.
-func logFieldTail(s string, max int) string {
-	field := logFieldRunes(s)
-	if len(field) <= max {
-		return string(field)
-	}
-	return "…" + string(field[len(field)-(max-1):])
-}
-
-// rejectLogEntry renders the reject decision in the store's log.md convention:
-// one "## [YYYY-MM-DD] <verb> <subject> | <scope> | <summary>" entry per event.
-// The basename is load-bearing — candidates can be siblings sharing one id, so
-// id and scope alone don't say which candidate was rejected. Fields are
-// sanitized and bounded before composition; store.SanitizeRecord then backstops
-// the composed line, as it does the commit subject.
-func rejectLogEntry(a Artifact) string {
-	entry := fmt.Sprintf(rejectLogFormat,
-		time.Now().Format("2006-01-02"),
-		logField(a.ID, logFieldIDMax),
-		logField(a.Scope, logFieldScopeMax),
-		logField(a.Type, logFieldTypeMax),
-		logFieldTail(filepath.Base(a.Path), logFieldBaseMax))
-	return "\n" + store.SanitizeRecord(entry) + "\n"
-}
-
-// gestureMessage is the one-line commit subject for a gesture — promote, reject
-// or edit — naming the artifact's type, scope and id so the history reads as the
-// review decisions it records.
-func gestureMessage(gesture string, a Artifact) string {
-	return gesture + " " + a.Type + " " + a.Scope + "/" + a.ID
 }
 
 // frontmatterEnd is the index of the line closing the `---` block that opens

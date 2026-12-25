@@ -13,6 +13,7 @@ import (
 
 	"github.com/EnderRealm/ticket/v8/pkg/ticket"
 
+	"loom/internal/knowledge/review"
 	"loom/internal/summaries"
 	"loom/internal/tktest"
 )
@@ -163,39 +164,6 @@ func TestHostedTicketContext(t *testing.T) {
 		}
 	})
 
-	t.Run("filing", func(t *testing.T) {
-		// The duplicate check ranks titles, bodies and notes, so it has to see
-		// the bodies the listing rows leave out.
-		a := Artifact{ID: "cand", Scope: "loom", Title: "leaf-0007.go", TicketType: "bug", Body: "Seen again."}
-		store.UseLocal(t)
-		want, err := checkTicketDuplicates(a)
-		if err != nil {
-			t.Fatal(err)
-		}
-		store.UseHosted(t, url, "")
-		got, err := checkTicketDuplicates(a)
-		if err != nil || len(want.matches) == 0 || !reflect.DeepEqual(got, want) {
-			t.Fatalf("hosted duplicates = %+v, %v\nlocal = %+v", got, err, want)
-		}
-		id, err := createTicket(a)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := noteTicket(a, "warp/shared-0005"); err != nil {
-			t.Fatal(err)
-		}
-		snap, err := readTicketSnapshot(true)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if filed, ok := snap.Get(id); !ok || filed.Title != a.Title || !strings.Contains(filed.Body, "Seen again.") {
-			t.Errorf("filed ticket %s = %+v, want it on the server", id, filed)
-		}
-		if noted, _ := snap.Get("warp/shared-0005"); len(noted.Notes) != 1 || !strings.Contains(noted.Notes[0].Text, "Seen again.") {
-			t.Errorf("noted ticket = %+v, want the candidate's note", noted)
-		}
-	})
-
 	t.Run("incomplete", func(t *testing.T) {
 		store.Break(t, "forge")
 		projects := loadByPath(t)
@@ -246,7 +214,7 @@ func TestHostedTicketContext(t *testing.T) {
 		if ta.Available || !strings.Contains(view, "tk store unavailable") || strings.Contains(view, "no activity") {
 			t.Errorf("activity does not show the outage:\n%s", view)
 		}
-		if _, err := checkTicketDuplicates(Artifact{Scope: "loom", Title: "Ticket"}); err == nil {
+		if _, err := review.CheckDuplicates(Artifact{Scope: "loom", Title: "Ticket"}); err == nil {
 			t.Error("the duplicate check passed with no server to ask")
 		}
 	}

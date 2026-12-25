@@ -1,8 +1,9 @@
 // Package tkclient reads tickets from a tk server's HTTP API, for a machine in
-// tk's hosted mode, which holds no local ticket store. It reads and never
-// writes: loom's ticket writes go through the tk CLI, which has its own
-// hosted mode. The contract is docs/api.md in the ticket repo, whose own
-// client is internal to that module.
+// tk's hosted mode, which holds no local ticket store. ReadSnapshot is the read
+// that serves both kinds of machine. The package reads and never writes: loom's
+// ticket writes go through the tk CLI, which has its own hosted mode. The
+// contract is docs/api.md in the ticket repo, whose own client is internal to
+// that module.
 package tkclient
 
 import (
