@@ -34,6 +34,7 @@ loom/
     knowledge/                         # knowledge store reads, ranking, and its one write path
     parse/                             # session-transcript parsers + sqlite store
     scope/                             # which knowledge scope a session belongs to
+    sessionreport/                     # the sessions and session-report documents
     summarize/                         # received → summaries.db sweep
     tkclient/                          # read-only client of a tk server (hosted mode)
     tktest/                            # test fixture: a cross-project tk store and a real tk server
@@ -189,6 +190,20 @@ loom run-report --run transcript:claude-code:<session>:0 | jq '.telemetry.gaps'
 - **Outcome is the record's; completeness is separate.** `run.outcome` is what the run record said (`completed`, `failed`, `stopped`), `running` when it declared a start and nothing has closed it, `unknown` when no record says — never inferred from telemetry. `telemetry.state` is `complete` only when every execution has ended and every one naming a transcript has that session in the database; otherwise `partial`, with `gaps` naming each cause — a session not folded, an execution still pending, a historical dispatch with no usage or no measured duration, an unresolved execution left uncounted. Partial coverage is named, never reported as zero usage. A terminal record arriving after a start-only one flips the outcome without changing usage.
 - **Breakdowns and the tree.** `executions` lists every node depth-first, root first, then the unresolved ones (`placement`), each with its own span's metrics and duration; `stages` groups stage attempts by `(stage, occurrence)` with a `retries` count; `lenses` joins the lens execution records with the transcript's lens attempts on `(lens, round, attempt)`, listing an attempt from either side alone, each with an `attribution` — `execution` where a record joined, `transcript` where only the transcript paired a response (a native subagent lens writes no record), `unknown` where neither stands behind it; `attempts` is the flat retry view. `tree`, `unresolved` and `diagnostics` are the run as `internal/runs` reads it, with every empty list rendered `[]`.
 - **A missing rate leaves the metrics standing.** Cost is priced as `cost-report` prices it, at the rates in `internal/pricing/rates.json` in force at the run's start; a model the table does not carry ([coverage](docs/pricing.md)) leaves `cost_usd` null, `pricing.available` false and the cause in `pricing_warnings`, and every other figure is still reported. Each scope is priced on its own — a Claude parent at Claude's rates and semantics, a Codex descendant at OpenAI's — and the total is their sum, or null when any scope in it is. `pricing` names the table's currency, source and checked date. An unknown run id is an error (`run not found: <id>`); a `summaries.db` older than schema 9 is refused until `loom summarize --rebuild`.
+
+### Sessions and their events
+
+`loom sessions` lists the sessions of a set of tk projects over a time range, each with its identity, start and end, summary figures, the runs and tickets it is recorded under, the commits it landed and where its transcript stands. `loom session-report` follows one session to its tool usage and its time-ordered events. Both print one JSON document for a program to read; `docs/session-report.md` is the contract.
+
+```sh
+loom sessions --project loom --project ticket --since 2026-12-20 | jq '.sessions[] | {agent, session_id, start, end}'
+loom session-report --agent claude-code --session <id> | jq .tool_usage
+```
+
+- **Nothing found and not answered are different.** `state` is `ok`, `empty`, `not_found` or `unavailable` with a reason code, and only the first two exit 0.
+- **A session belongs to the range it overlaps**, where `cost-report` takes a run by when it was invoked.
+- **No association is an empty list.** A session is tied to a run by an execution record or by the transcripts' own evidence, never by project or by time alone, and one a run could not place says so.
+- **Cost stays in `run-report` and `cost-report`**; the contract gives the joins.
 
 ### Full tool output
 
@@ -566,6 +581,8 @@ rm -f ~/.local/bin/loom
 | `loom work-report`            | `/work`-run compliance metrics from the summary DB, as JSON.                |
 | `loom cost-report`            | Per-`/work`-run cost — turns, tokens, tools, time, conditions — as JSON.    |
 | `loom run-report --run <id>`  | One run's tree with parent, descendant and total metrics, as JSON.          |
+| `loom sessions [--project <name>]...` | Sessions of a set of projects over a time range, as JSON. See [Sessions and their events](#sessions-and-their-events). |
+| `loom session-report --agent <a> --session <id>` | One session's tool usage, commits, delivery and events, as JSON. |
 | `loom samples --host <h> --since <t> --until <t>` | A host's metric samples in `[since, until)`, as a JSON array of the lines as written. |
 | `loom relevant --for-ticket <id>` | Rank validated truths and decisions against a ticket.                   |
 | `loom knowledge write`        | Apply a JSON write plan on stdin to the knowledge store as one commit, and push it. |

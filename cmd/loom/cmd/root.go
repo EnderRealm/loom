@@ -44,6 +44,12 @@ Knowledge:
 Reports:
   work-report [--since|--until]  /work-run compliance metrics from summaries.db, as JSON
   cost-report [--since|--until]  Per-/work-run cost — turns, tokens, tools, time — as JSON
+  sessions [--project <name>]... [--since|--until]
+                               Sessions of a set of projects over a time range,
+                                 with their runs, tickets and commits, as JSON
+  session-report --agent <a> --session <id>
+                               One session's tool usage, commits and events, as
+                                 JSON
   tool-output --since <t> --until <t> --match <regex> [--command <substr>] [--json]
                                Tool calls whose full output matches, read from the
                                  received transcripts (read-only)

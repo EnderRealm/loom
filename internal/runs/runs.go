@@ -253,6 +253,45 @@ func List(db *sql.DB, since, until time.Time) ([]Run, error) {
 	return out, nil
 }
 
+// ListUndeclared returns every run only its executions name, as Load does for
+// one id. List leaves them out: with no run record they carry no ticket,
+// runtime or start to list them by.
+func ListUndeclared(db *sql.DB) ([]Run, error) {
+	ids, err := undeclaredIDs(db)
+	if err != nil {
+		return nil, err
+	}
+	var out []Run
+	for _, id := range ids {
+		run, err := Load(db, id)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *run)
+	}
+	return out, nil
+}
+
+// undeclaredIDs is drained before the per-run queries run, as loadRunRows is.
+func undeclaredIDs(db *sql.DB) ([]string, error) {
+	rows, err := db.Query(`
+		SELECT DISTINCT run_id FROM executions
+		WHERE run_id NOT IN (SELECT run_id FROM runs) ORDER BY run_id`)
+	if err != nil {
+		return nil, fmt.Errorf("query undeclared runs: %w", err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
 type runRow struct {
 	runID, ticket, runtime, agent, sessionID, producer string
 	startedAt, endedAt, outcome, reportingCutoff       string

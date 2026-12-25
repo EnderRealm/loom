@@ -31,6 +31,13 @@ versioning follows [SemVer](https://semver.org/spec/v2.0.0.html).
   folds `transcript_full.jsonl` with its model, turns, tool calls and input,
   cache-read and output tokens. Execution records accept the
   `antigravity-cli` runtime. See `docs/antigravity-session-records.md`.
+- `loom sessions` and `loom session-report` print the sessions in
+  `summaries.db` as JSON for another program. The first lists the sessions of a
+  set of tk projects that overlap a time range, with their runs, qualified
+  tickets, commits and transcript delivery; the second adds one session's tool
+  usage and its events in time order. Both page by cursor, report an unavailable
+  store differently from an empty answer, and name what they could not place.
+  See `docs/session-report.md`.
 - `loom shipper hook` ships the transcript a Claude Code Stop hook names on
   stdin to `$LOOM_SERVER_URL`, so a cloud session on a repo carrying the hook
   reaches the receiver. Each invocation sends from offset 0 with no local

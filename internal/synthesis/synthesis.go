@@ -239,38 +239,39 @@ func Build(project string, since, until time.Time, diag io.Writer) (*Input, erro
 	}, nil
 }
 
-// namespaceFor resolves a session's checkout to its tk namespace through the
+// Namespace resolves a session's checkout to its tk namespace through the
 // same resolution tk and the dashboard use (ticket.ResolveStoreForRepo wraps
 // it): a configured path, the git remote, then the directory name. "" when it
 // resolves to no project. A relative path would resolve against this
 // process's directory rather than the session's, so it resolves to nothing. In
 // tk's hosted mode the same rules run without the local store the library's
 // resolution ends in.
-func namespaceFor(diag io.Writer, cwd string) string {
+func Namespace(cwd string) (string, error) {
 	if !filepath.IsAbs(cwd) {
-		return ""
+		return "", nil
 	}
 	server, err := config.HostedTickets()
 	if err != nil {
-		fmt.Fprintf(diag, "resolve %s: %v — not attributed\n", cwd, err)
-		return ""
+		return "", err
 	}
 	if server.URL != "" {
-		ns, err := tkclient.ProjectForRepo(cwd)
-		if err != nil {
-			fmt.Fprintf(diag, "resolve %s: %v — not attributed\n", cwd, err)
-		}
-		return ns
+		return tkclient.ProjectForRepo(cwd)
 	}
 	store, _, ok, err := ticket.CentralStoreForRepo(cwd)
+	if err != nil || !ok {
+		return "", err
+	}
+	return store.Project, nil
+}
+
+// namespaceFor is Namespace with an unreadable resolution reported to diag and
+// read as no project.
+func namespaceFor(diag io.Writer, cwd string) string {
+	ns, err := Namespace(cwd)
 	if err != nil {
 		fmt.Fprintf(diag, "resolve %s: %v — not attributed\n", cwd, err)
-		return ""
 	}
-	if !ok {
-		return ""
-	}
-	return store.Project
+	return ns
 }
 
 func newSession(agent, sessionID string, span summaries.SessionSpan) Session {

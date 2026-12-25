@@ -108,7 +108,7 @@ grouping for a hosted run carry no more authority than the transcript does.
 on the receiver host, whose turns hold verbatim user and assistant text and
 whose tool calls hold an 800-char result summary. Nothing on this path is
 redacted. It does not need to be: the DB's readers are all local to that host
-(the TUI, `loom work-report`), and the full transcript it was folded from is
+(the TUI, `loom work-report`, `loom sessions`), and the full transcript it was folded from is
 sitting beside it in `received/` on the same disk — redacting the derived copy
 while the original stays whole would buy nothing. What holds the line is that
 this artifact goes no further: loom ships `summaries.db` nowhere and hands it to
@@ -117,6 +117,12 @@ no model.
 **The query commands.** `loom tool-output` reads `received/` and the report
 commands read `summaries.db`; each prints to its caller on the same host, as the
 transcript states it.
+
+`loom sessions` and `loom session-report` read `summaries.db` too, for another
+program on the host. They print session titles, commit subjects and tool
+arguments, which can hold a secret typed into a command, and no message text,
+error message or tool result. A consumer that serves their output to anyone else
+owns that step: loom has neither redacted it nor checked who is asking.
 
 **The knowledge store.** `~/.loom/knowledge/` is its own git repo and is pushed to
 a remote. Its artifacts were written from sessions and many quote them. The TUI

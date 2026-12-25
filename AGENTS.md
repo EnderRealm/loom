@@ -18,7 +18,7 @@ Subsystems, all driven by the single `loom` binary:
 ```
 cmd/loom/        the only binary; cobra subcommands
 internal/        one package per concern: parse (transcript parsers + sqlite store), summarize,
-                 summaries, scope, knowledge, synthesis, runs, runreport, workreport, friction,
+                 summaries, scope, knowledge, synthesis, runs, runreport, sessionreport, workreport, friction,
                  escapes, pricing, pipeline, tkclient, tui, launchd, updater, config, version
 transport/       shipper/, receiver/, internal/ (wire, source, staging, notify)
 docs/            design and contract docs for each subsystem

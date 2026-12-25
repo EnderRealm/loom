@@ -370,7 +370,12 @@ type SessionCommit struct {
 	Branch      string
 	Subject     string
 	CommittedAt time.Time
-	TicketID    string
+	// TimeInferred: CommittedAt is the start of the session that made the
+	// commit, which the writer stores when the committing call carried no time.
+	// It compares that session and not SessionID, which is the parent's for a
+	// Claude subagent's commit.
+	TimeInferred bool
+	TicketID     string
 }
 
 // LoadSessionsAndCommits returns every summarized session and every commit
@@ -434,9 +439,10 @@ func SessionsAndCommits(db *sql.DB) ([]SessionSpan, []SessionCommit, error) {
 	// key. The order here is only the tiebreak for the sort below.
 	crows, err := db.Query(`
 		SELECT c.agent, COALESCE(o.session_id, c.session_id),
-		       c.commit_hash, c.branch, c.subject, c.committed_at
+		       c.commit_hash, c.branch, c.subject, c.committed_at,
+		       COALESCE(c.committed_at = k.start_time, 0)
 		FROM commits c
-		LEFT JOIN (SELECT agent, session_id, ` + commitOwner(db) + ` AS owner_id FROM sessions) k
+		LEFT JOIN (SELECT agent, session_id, start_time, ` + commitOwner(db) + ` AS owner_id FROM sessions) k
 		  ON k.agent = c.agent AND k.session_id = c.session_id
 		LEFT JOIN sessions o ON o.agent = k.agent AND o.session_id = k.owner_id
 		WHERE k.session_id IS NULL OR o.session_id IS NOT NULL
@@ -454,7 +460,7 @@ func SessionsAndCommits(db *sql.DB) ([]SessionSpan, []SessionCommit, error) {
 			c                            SessionCommit
 			branch, subject, committedAt sql.NullString
 		)
-		if err := crows.Scan(&c.Agent, &c.SessionID, &c.Hash, &branch, &subject, &committedAt); err != nil {
+		if err := crows.Scan(&c.Agent, &c.SessionID, &c.Hash, &branch, &subject, &committedAt, &c.TimeInferred); err != nil {
 			return nil, nil, err
 		}
 		c.Branch, c.Subject = branch.String, subject.String
