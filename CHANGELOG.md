@@ -137,7 +137,8 @@ versioning follows [SemVer](https://semver.org/spec/v2.0.0.html).
 - `sync.failure_active` in `loom status --json`, and `failure active:` in the
   plain report, follow the last tick's outcome. They were set only by a
   delivered notification, so with `notify_on_failure` off, or where `osascript`
-  fails, they stayed false through a receiver outage.
+  fails, they stayed false through a receiver outage. A tick that cannot load
+  `config.json` counts as failed too; it used to leave the previous value.
 
 ## [1.15.0] — 2026-11-25 — Machine-readable status
 

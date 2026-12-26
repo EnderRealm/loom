@@ -108,6 +108,31 @@ func TestFailureActiveWithoutNotification(t *testing.T) {
 	}
 }
 
+// A tick that cannot load its config captures and ships nothing, so it counts
+// as failed. It keeps the last sync on record: only the outcome changed.
+func TestFailureActiveWhenConfigUnloadable(t *testing.T) {
+	fx := newIdleFixture(t)
+	healthy, err := os.ReadFile(config.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if onceFailureActive(t) {
+		t.Fatalf("failure_active is true after a healthy tick:\n%s", fx.logs)
+	}
+	synced, _ := LastSync()
+	writeFile(t, config.Path(), `{"server_url":`)
+	if !onceFailureActive(t) {
+		t.Errorf("failure_active is false after a tick that could not load its config:\n%s", fx.logs)
+	}
+	if last, ok := LastSync(); !ok || !last.Equal(synced) {
+		t.Errorf("last sync = %v, %v after a tick that could not load its config, want %v", last, ok, synced)
+	}
+	writeFile(t, config.Path(), string(healthy))
+	if onceFailureActive(t) {
+		t.Errorf("failure_active is still true after the config was repaired:\n%s", fx.logs)
+	}
+}
+
 // A failure notice that was never delivered leaves the failure on record, and
 // is not followed by a recovery notice for something the user was never told.
 func TestFailureActiveWhenNotifyFails(t *testing.T) {

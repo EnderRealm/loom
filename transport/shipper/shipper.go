@@ -155,9 +155,20 @@ func Once() {
 	}
 	defer unlock()
 
+	state, err := notify.LoadState()
+	if err != nil {
+		log.Printf("fail stage=notify-load err=%q", err)
+		state = &notify.State{PendingSessions: map[string]bool{}}
+	}
+
 	cfg, err := LoadConfig()
 	if err != nil {
 		log.Printf("fail stage=config err=%q", err)
+		// No notification: notify_on_failure is in the config that did not load.
+		state.FailureActive = true
+		if err := state.Save(); err != nil {
+			log.Printf("fail stage=notify-save err=%q", err)
+		}
 		return
 	}
 	if cfg.AllowPlaintextTranscriptsAndToken {
@@ -166,12 +177,6 @@ func Once() {
 
 	if err := cursor.Migrate(); err != nil {
 		log.Printf("fail stage=migrate err=%q", err)
-	}
-
-	state, err := notify.LoadState()
-	if err != nil {
-		log.Printf("fail stage=notify-load err=%q", err)
-		state = &notify.State{PendingSessions: map[string]bool{}}
 	}
 
 	counts := tickCounts{}
