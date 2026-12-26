@@ -2,6 +2,7 @@ package shipper
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"log"
 	"os"
@@ -126,6 +127,61 @@ func TestFailureActiveWhenConfigUnloadable(t *testing.T) {
 	}
 	if last, ok := LastSync(); !ok || !last.Equal(synced) {
 		t.Errorf("last sync = %v, %v after a tick that could not load its config, want %v", last, ok, synced)
+	}
+	writeFile(t, config.Path(), string(healthy))
+	if onceFailureActive(t) {
+		t.Errorf("failure_active is still true after the config was repaired:\n%s", fx.logs)
+	}
+}
+
+// A daemon that cannot load its config exits before its first tick, so the
+// failure is recorded on the way out, unless another shipper holds the lock:
+// the state is then that shipper's to write.
+func TestFailureActiveWhenDaemonConfigUnloadable(t *testing.T) {
+	fx := newIdleFixture(t)
+	healthy, err := os.ReadFile(config.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if onceFailureActive(t) {
+		t.Fatalf("failure_active is true after a healthy tick:\n%s", fx.logs)
+	}
+	synced, _ := LastSync()
+	writeFile(t, config.Path(), `{"server_url":`)
+	_, want := LoadConfig()
+	if want == nil {
+		t.Fatal("the broken config loaded")
+	}
+
+	// Already cancelled, so a daemon that did start returns after one tick.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	daemonFailureActive := func() bool {
+		t.Helper()
+		if err := Daemon(ctx); err == nil || err.Error() != want.Error() {
+			t.Fatalf("Daemon returned %v, want %v", err, want)
+		}
+		h, err := ReadSyncHealth()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return *h.FailureActive
+	}
+
+	unlock, err := acquireLock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	active := daemonFailureActive()
+	unlock()
+	if active {
+		t.Errorf("the daemon wrote the notify state while another shipper held the lock:\n%s", fx.logs)
+	}
+	if !daemonFailureActive() {
+		t.Errorf("failure_active is false after the daemon could not load its config:\n%s", fx.logs)
+	}
+	if last, ok := LastSync(); !ok || !last.Equal(synced) {
+		t.Errorf("last sync = %v, %v after the daemon could not load its config, want %v", last, ok, synced)
 	}
 	writeFile(t, config.Path(), string(healthy))
 	if onceFailureActive(t) {

@@ -34,8 +34,9 @@ type State struct {
 	LastNotifiedTS   time.Time       `json:"last_notified_ts,omitempty"`
 	PendingSessions  map[string]bool `json:"pending_sessions,omitempty"` // key: "<agent>/<session_id>"
 	// FailureActive is true when the most recent tick failed to load its
-	// config, reach the receiver, ship or capture. The caller sets it from the
-	// tick's outcome, whether or not a notification was enabled or delivered.
+	// config, reach the receiver, ship or capture, or when the daemon has since
+	// failed to start because its config did not load. The caller sets it from
+	// that outcome, whether or not a notification was enabled or delivered.
 	FailureActive bool `json:"failure_active,omitempty"`
 }
 

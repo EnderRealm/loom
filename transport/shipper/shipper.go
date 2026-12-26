@@ -155,22 +155,13 @@ func Once() {
 	}
 	defer unlock()
 
-	state, err := notify.LoadState()
-	if err != nil {
-		log.Printf("fail stage=notify-load err=%q", err)
-		state = &notify.State{PendingSessions: map[string]bool{}}
-	}
-
 	cfg, err := LoadConfig()
 	if err != nil {
 		log.Printf("fail stage=config err=%q", err)
-		// No notification: notify_on_failure is in the config that did not load.
-		state.FailureActive = true
-		if err := state.Save(); err != nil {
-			log.Printf("fail stage=notify-save err=%q", err)
-		}
+		recordConfigFailure()
 		return
 	}
+	state := loadNotifyState()
 	if cfg.AllowPlaintextTranscriptsAndToken {
 		log.Printf("warn stage=config %s is set: transcripts and the bearer token may cross the network unencrypted", allowPlaintextKey)
 	}
@@ -244,6 +235,28 @@ func Once() {
 		counts.captured, counts.captureFailed, shipSummary, len(state.PendingSessions))
 }
 
+// loadNotifyState returns an empty state when the recorded one is unreadable,
+// so that a damaged file does not stop a pass from recording its outcome.
+func loadNotifyState() *notify.State {
+	state, err := notify.LoadState()
+	if err != nil {
+		log.Printf("fail stage=notify-load err=%q", err)
+		return &notify.State{PendingSessions: map[string]bool{}}
+	}
+	return state
+}
+
+// recordConfigFailure marks a failure outstanding and keeps the rest of the
+// notify state. The caller holds the shipper lock. No notification:
+// notify_on_failure is in the config that did not load.
+func recordConfigFailure() {
+	state := loadNotifyState()
+	state.FailureActive = true
+	if err := state.Save(); err != nil {
+		log.Printf("fail stage=notify-save err=%q", err)
+	}
+}
+
 // Daemon runs Once on a ticker driven by Config.Interval. Designed to run
 // as a launchd KeepAlive job so the kernel respawns us on crash; we sleep
 // between ticks ourselves rather than relying on launchd's StartInterval,
@@ -253,6 +266,14 @@ func Once() {
 func Daemon(ctx context.Context) error {
 	cfg, err := LoadConfig()
 	if err != nil {
+		// No tick will run to record this. A shipper already holding the lock
+		// records its own outcome.
+		if unlock, lockErr := acquireLock(); lockErr != nil {
+			log.Printf("fail stage=lock err=%q", lockErr)
+		} else {
+			recordConfigFailure()
+			unlock()
+		}
 		return err
 	}
 	d := cfg.Interval()
