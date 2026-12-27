@@ -175,16 +175,25 @@ outcome taken from the record alone, and whatever the evidence does not cover
 named as a telemetry gap rather than reported as zero. It takes a declared
 `run_id` or a synthesized `transcript:<agent>:<session>:<turn>` id.
 
-For a declared run, the root's parent-only span starts at the first turn whose
-`started_at` is at or after the run's `started_at`; the invocation turn remains
-included when the run started during it. A `reporting_cutoff` stops that span
-at the last turn whose `started_at` is at or before the cutoff. These bounds
-partition multiple declared runs sharing one invocation without counting a
-parent turn twice. Historical transcript-recognized runs keep their
-invocation-to-session-end bound. The report states the selected start in
-`telemetry.root_span` and the complete bound in `time.root_span`, beside
-`time.wall_basis`; descendant transcripts keep their own process-bounded
-spans.
+For a declared run, the root's parent-only span starts at the turn in progress
+at the run's `started_at` — the invocation turn or a later one, such as the
+reply that resumes a stopped run — else at the first turn whose `started_at` is
+at or after it. A turn with no recorded end is in progress until the next one
+begins. A `reporting_cutoff` stops the span at the last turn whose `started_at`
+is at or before the cutoff.
+
+Declared runs sharing one invocation are ordered by `started_at`, then
+`run_id`, and no parent turn counts in two of them. A run's span also stops
+before the first turn starting at or after the next run's `started_at`, which
+bounds a run with no cutoff, and a turn in progress at a run's start is left
+out when an earlier run counts it. A run left with no turn of its own reports
+its parent usage as unavailable, with a telemetry gap. So does a run whose
+record carries no `started_at`, which cannot be placed among the others.
+
+Historical transcript-recognized runs keep their invocation-to-session-end
+bound. The report states the selected start in `telemetry.root_span` and the
+complete bound in `time.root_span`, beside `time.wall_basis`; descendant
+transcripts keep their own process-bounded spans.
 
 A declared Claude run's native Agent dispatches write no records; each
 subagents row its root's `/work` invocation dispatched is attached under the

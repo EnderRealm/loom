@@ -64,9 +64,11 @@ const (
 // Root span bounds say where metering the parent transcript stops.
 const (
 	RootSpanInvocationCutoff     = "invocation→reporting_cutoff"
+	RootSpanInvocationNextRun    = "invocation→next_run"
 	RootSpanInvocationNext       = "invocation→next_invocation"
 	RootSpanInvocationSessionEnd = "invocation→session_end"
 	RootSpanStartedAtCutoff      = "started_at→reporting_cutoff"
+	RootSpanStartedAtNextRun     = "started_at→next_run"
 	RootSpanStartedAtNext        = "started_at→next_invocation"
 	RootSpanStartedAtSessionEnd  = "started_at→session_end"
 	RootSpanSessionCutoff        = "session→reporting_cutoff"
@@ -649,7 +651,10 @@ func (b *builder) unitOf(n *runs.Node, placement string) (*unit, error) {
 		return u, nil
 	}
 	ref := *n.Transcript
-	if b.run.InvocationUnresolved && b.run.Root != nil && b.run.Root.Transcript != nil && ref == *b.run.Root.Transcript {
+	// Of several runs sharing an invocation, one with no start cannot be
+	// placed among the others.
+	unplaced := b.run.InvocationUnresolved || (b.at.IsZero() && len(b.run.Sharing) > 1)
+	if unplaced && b.run.Root != nil && b.run.Root.Transcript != nil && ref == *b.run.Root.Transcript {
 		u.startIdx, u.endIdx, u.counted = 0, -1, false
 		b.rootSpan = SpanUnresolved
 		b.rootBound = RootSpanUnresolved
@@ -690,7 +695,17 @@ func (b *builder) unitOf(n *runs.Node, placement string) (*unit, error) {
 	u.data = data
 	if n == b.run.Root {
 		b.applyStartedAt(u)
-		b.applyReportingCutoff(u)
+		b.applyEnd(u)
+		// No turn starts the span. Its end may be math.MaxInt too, so the
+		// empty range is made explicit.
+		if u.startIdx == math.MaxInt {
+			u.startIdx, u.endIdx = 0, -1
+		}
+		// Its figures are then unavailable rather than zero: the turns it ran
+		// in, if any, count in another run.
+		if u.startIdx > u.endIdx {
+			b.gap(fmt.Sprintf("execution %s has no parent turn of its own; parent usage unavailable", n.ExecutionID))
+		}
 	}
 	if u.counted && !data.usageKnown {
 		b.gap(fmt.Sprintf("session %s/%s token usage not recorded", ref.Agent, ref.SessionID))
@@ -710,9 +725,11 @@ func invocationRootBound(endIdx int) string {
 	return RootSpanInvocationNext
 }
 
-// applyStartedAt narrows a declared root transcript to the first parent turn
-// beginning at or after the run record. The invocation turn remains included
-// when the record was started while that turn was in progress.
+// applyStartedAt narrows a declared root transcript to the parent turn in
+// progress when the run record was written, else to the first one beginning at
+// or after it. A turn in progress that an earlier run sharing the invocation
+// counts stays with that run. A turn with no end is in progress until the next
+// one begins.
 func (b *builder) applyStartedAt(u *unit) {
 	if b.run.Origin != runs.OriginRecord || b.at.IsZero() || b.rootSpan != SpanInvocation {
 		return
@@ -724,26 +741,38 @@ func (b *builder) applyStartedAt(u *unit) {
 			break
 		}
 	}
-	if invocationTurn == nil || b.at.Before(invocationTurn.startedAt) || b.at.Equal(invocationTurn.startedAt) ||
-		(!invocationTurn.endedAt.IsZero() && !b.at.After(invocationTurn.endedAt)) {
+	if invocationTurn == nil || !b.at.After(invocationTurn.startedAt) {
 		return
 	}
 
+	var current *turnRow
 	startIdx := math.MaxInt
-	for _, turn := range u.data.turns {
+	var untimed []int
+	for i := range u.data.turns {
+		turn := &u.data.turns[i]
 		if turn.idx < u.startIdx || turn.idx > u.endIdx {
 			continue
 		}
 		if turn.startedAt.IsZero() {
-			ref := *u.node.Transcript
-			b.gap(fmt.Sprintf("session %s/%s turn %d has no start time; started_at attribution unresolved",
-				ref.Agent, ref.SessionID, turn.idx))
+			untimed = append(untimed, turn.idx)
 			continue
 		}
 		if !turn.startedAt.Before(b.at) {
 			startIdx = turn.idx
 			break
 		}
+		current = turn
+	}
+	if current != nil && (current.endedAt.IsZero() || !b.at.After(current.endedAt)) && !b.countedEarlier(current) {
+		startIdx = current.idx
+	}
+	if startIdx == u.startIdx {
+		return
+	}
+	for _, idx := range untimed {
+		ref := *u.node.Transcript
+		b.gap(fmt.Sprintf("session %s/%s turn %d has no start time; started_at attribution unresolved",
+			ref.Agent, ref.SessionID, idx))
 	}
 	u.startIdx = startIdx
 	b.rootStartedAt = true
@@ -756,24 +785,59 @@ func (b *builder) applyStartedAt(u *unit) {
 	}
 }
 
-// applyReportingCutoff narrows only the root transcript. A turn belongs to
-// the run when it started at or before the cutoff, even when it ended later.
-func (b *builder) applyReportingCutoff(u *unit) {
-	cutoff := parseTime(b.run.ReportingCutoff)
-	if cutoff.IsZero() {
+// countedEarlier reports whether a run sharing the invocation and ordered
+// before this one counts turn, which began before this run and was still in
+// progress at its start. An earlier run counts it unless its span ended before
+// the turn began, at its cutoff or at the start of the run after it.
+func (b *builder) countedEarlier(turn *turnRow) bool {
+	for i, r := range b.run.Sharing {
+		if r.RunID == b.run.RunID {
+			break
+		}
+		if !r.StartedAt.IsZero() && turn.startedAt.Before(b.run.Sharing[i+1].StartedAt) &&
+			(r.ReportingCutoff.IsZero() || !turn.startedAt.After(r.ReportingCutoff)) {
+			return true
+		}
+	}
+	return false
+}
+
+// nextRunStart is the start of the run ordered after this one among those
+// sharing its invocation, or zero.
+func (b *builder) nextRunStart() time.Time {
+	for i, r := range b.run.Sharing {
+		if r.RunID == b.run.RunID && i+1 < len(b.run.Sharing) {
+			return b.run.Sharing[i+1].StartedAt
+		}
+	}
+	return time.Time{}
+}
+
+// applyEnd narrows only the root transcript, at the earlier of the reporting
+// cutoff and the start of the next run sharing the invocation. A turn belongs
+// to the run when it started at or before the cutoff and before that next
+// run, even when it ended later.
+func (b *builder) applyEnd(u *unit) {
+	cutoff, next := parseTime(b.run.ReportingCutoff), b.nextRunStart()
+	if cutoff.IsZero() && next.IsZero() {
 		return
+	}
+	boundedByRun := !next.IsZero() && (cutoff.IsZero() || !next.After(cutoff))
+	boundary := "reporting cutoff"
+	if boundedByRun {
+		boundary = "next run"
 	}
 	for _, turn := range u.data.turns {
 		if turn.idx >= u.startIdx && turn.idx <= u.endIdx && turn.startedAt.IsZero() {
 			ref := *u.node.Transcript
-			b.gap(fmt.Sprintf("session %s/%s turn %d has no start time; reporting cutoff attribution unresolved",
-				ref.Agent, ref.SessionID, turn.idx))
+			b.gap(fmt.Sprintf("session %s/%s turn %d has no start time; %s attribution unresolved",
+				ref.Agent, ref.SessionID, turn.idx, boundary))
 		}
 	}
 	// A following invocation can already provide the tighter bound. Keep it
 	// when its turn starts by the cutoff, or when its time is unavailable and
 	// the ordering cannot establish that the cutoff came first.
-	if b.rootBound == RootSpanInvocationNext || b.rootBound == RootSpanStartedAtNext {
+	if !boundedByRun && (b.rootBound == RootSpanInvocationNext || b.rootBound == RootSpanStartedAtNext) {
 		for _, turn := range u.data.turns {
 			if turn.idx <= u.endIdx {
 				continue
@@ -786,20 +850,26 @@ func (b *builder) applyReportingCutoff(u *unit) {
 	}
 	endIdx := -1
 	for _, turn := range u.data.turns {
-		if turn.idx < u.startIdx || turn.idx > u.endIdx || turn.startedAt.IsZero() || turn.startedAt.After(cutoff) {
+		if turn.idx < u.startIdx || turn.idx > u.endIdx || turn.startedAt.IsZero() {
+			continue
+		}
+		if (boundedByRun && !turn.startedAt.Before(next)) || (!boundedByRun && turn.startedAt.After(cutoff)) {
 			continue
 		}
 		endIdx = turn.idx
 	}
 	u.endIdx = endIdx
-	if b.rootSpan == SpanInvocation || b.rootSpan == SpanStartedAt {
-		if b.rootStartedAt {
-			b.rootBound = RootSpanStartedAtCutoff
-		} else {
-			b.rootBound = RootSpanInvocationCutoff
-		}
-	} else {
+	switch {
+	case b.rootSpan != SpanInvocation && b.rootSpan != SpanStartedAt:
 		b.rootBound = RootSpanSessionCutoff
+	case b.rootStartedAt && boundedByRun:
+		b.rootBound = RootSpanStartedAtNextRun
+	case b.rootStartedAt:
+		b.rootBound = RootSpanStartedAtCutoff
+	case boundedByRun:
+		b.rootBound = RootSpanInvocationNextRun
+	default:
+		b.rootBound = RootSpanInvocationCutoff
 	}
 }
 

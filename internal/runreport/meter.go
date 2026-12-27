@@ -269,7 +269,7 @@ func (m *meter) add(u *unit, transcript bool) {
 	}
 	m.observe(parseTime(u.node.StartedAt), parseTime(u.node.EndedAt))
 	if u.startIdx > u.endIdx {
-		m.p.Warn(u.node.ExecutionID + ": invocation attribution unresolved")
+		m.p.Warn(u.node.ExecutionID + ": no parent turns attributed")
 		m.priced = false
 		m.m.TokenUsageUnavailable = true
 		m.m.ToolTimeUnavailable = true

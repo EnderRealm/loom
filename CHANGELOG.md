@@ -154,6 +154,12 @@ versioning follows [SemVer](https://semver.org/spec/v2.0.0.html).
   invocation as a second run and `loom run-report` had no transcript to measure
   the declared one from. An invocation of the same bare id under another
   project is still no match, and two matches are still an `ambiguous_join`.
+- `loom run-report` counts the turn a resumed run started in. A reply that
+  restarts a stopped `/work` run opens its turn before the new run record is
+  written, and that turn was left out of both runs. Declared runs sharing an
+  invocation also no longer count a turn twice: a run ends where the next one
+  starts, and a turn two runs ran in counts in the earlier. A run left with no
+  turn of its own is `partial` with a gap naming it, where it read `complete`.
 
 ## [1.15.0] — 2026-11-25 — Machine-readable status
 

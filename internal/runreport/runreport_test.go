@@ -425,6 +425,237 @@ func TestDeclaredRunsPartitionOneInvocationAtStartedAt(t *testing.T) {
 	}
 }
 
+// resumedSession is one Codex session holding one /work invocation: its turn,
+// a second turn, and the reply that resumes the stopped run, last in the
+// session and long enough for a run to start and end inside it. Each turn has
+// one tool call, and tokens no sum of the others equals.
+func resumedSession(sessionID, ticket string, begin time.Time) *summary.SessionSummary {
+	sum := &summary.SessionSummary{SessionID: sessionID, Agent: summary.AgentCodex, StartTime: begin, EndTime: begin.Add(40 * time.Minute)}
+	for i, message := range []string{workInvocation(ticket), "keep the flag", "resume with option one"} {
+		start := begin.Add(time.Duration(i*10) * time.Minute)
+		end := start.Add(5 * time.Minute)
+		if i == 2 {
+			end = sum.EndTime
+		}
+		sum.Turns = append(sum.Turns, summary.Turn{
+			Idx: i, UserMessage: message, AssistantText: "working", StartedAt: start, EndedAt: end,
+			Model: codexModel, InputTokens: int64(100 << i), OutputTokens: 10,
+		})
+		sum.ToolCalls = append(sum.ToolCalls, summary.ToolCall{
+			TurnIdx: i, Kind: summary.KindBash, ToolName: "shell", StartedAt: start.Add(time.Minute), DurationMs: 100,
+		})
+	}
+	return sum
+}
+
+// A run stopped for a person's answer and started again by the reply writes
+// its new record inside the reply's turn. The records name no transcript, as
+// Codex's do not, so both runs reach the session by the invocation join.
+func TestResumedRunCountsTheTurnItStartedIn(t *testing.T) {
+	st, _ := openStore(t)
+	const (
+		ticket  = "loom/resumed-0001"
+		session = "sess-resumed"
+	)
+	importLines(t, st,
+		`{"v":1,"kind":"run","run_id":"run-stopped","ticket":"`+ticket+`","runtime":"codex-cli","started_at":"2026-09-10T10:01:00Z","ended_at":"2026-09-10T10:16:00Z","outcome":"stopped","reporting_cutoff":"2026-09-10T10:16:00Z"}`,
+		`{"v":1,"kind":"execution","execution_id":"root-stopped","run_id":"run-stopped","execution_kind":"root","started_at":"2026-09-10T10:01:00Z","ended_at":"2026-09-10T10:16:00Z","outcome":"stopped"}`,
+		`{"v":1,"kind":"run","run_id":"run-resumed","ticket":"`+ticket+`","runtime":"codex-cli","started_at":"2026-09-10T10:21:00Z","ended_at":"2026-09-10T10:38:00Z","outcome":"completed","reporting_cutoff":"2026-09-10T10:38:00Z"}`,
+		`{"v":1,"kind":"execution","execution_id":"root-resumed","run_id":"run-resumed","execution_kind":"root","started_at":"2026-09-10T10:21:00Z","ended_at":"2026-09-10T10:38:00Z","outcome":"completed"}`,
+	)
+	writeSession(t, st, resumedSession(session, ticket, time.Date(2026, 9, 10, 10, 0, 0, 0, time.UTC)))
+
+	for _, w := range []struct {
+		runID                string
+		turns, calls, humans int
+		tokens               int64
+		span, bound          string
+	}{
+		{"run-stopped", 2, 2, 1, 320, SpanInvocation, RootSpanInvocationCutoff},
+		{"run-resumed", 1, 1, 1, 410, SpanStartedAt, RootSpanStartedAtCutoff},
+	} {
+		rep := build(t, st, w.runID)
+		parent := rep.Metrics.Parent
+		if parent.Turns != w.turns || parent.ToolCalls != w.calls || parent.HumanInteractions != w.humans || parent.TotalTokens != w.tokens {
+			t.Errorf("%s parent = %d turns %d calls %d human interactions %d tokens, want %d/%d/%d/%d", w.runID,
+				parent.Turns, parent.ToolCalls, parent.HumanInteractions, parent.TotalTokens, w.turns, w.calls, w.humans, w.tokens)
+		}
+		if rep.Telemetry.State != StateComplete || rep.Telemetry.RootSpan != w.span || rep.Time.RootSpan != w.bound {
+			t.Errorf("%s telemetry = %+v time.root_span %q, want complete over %q/%q",
+				w.runID, rep.Telemetry, rep.Time.RootSpan, w.span, w.bound)
+		}
+	}
+}
+
+// No turn counts in two of the runs sharing an invocation, whatever left them
+// overlapping, and none goes uncounted. The session is resumedSession's: turns
+// of 100, 200 and 400 input tokens at 10:00-10:05, 10:10-10:15 and
+// 10:20-10:40, each with 10 output tokens.
+func TestRunsSharingAnInvocationNeverShareATurn(t *testing.T) {
+	type run struct {
+		id, started, cutoff string
+		turns               int
+		tokens              int64
+		span, bound         string
+	}
+	const (
+		stoppedID = "a-run"
+		resumedID = "b-run"
+		thirdID   = "c-run"
+	)
+	for _, tc := range []struct {
+		name string
+		runs []run
+	}{
+		{"next run starts in the invocation turn the first ended in", []run{
+			{stoppedID, "10:01:00", "10:02:00", 1, 110, SpanInvocation, RootSpanInvocationCutoff},
+			{resumedID, "10:03:00", "10:40:00", 2, 620, SpanStartedAt, RootSpanStartedAtCutoff},
+		}},
+		{"next run starts in the later turn the first ended in", []run{
+			{stoppedID, "10:01:00", "10:12:00", 2, 320, SpanInvocation, RootSpanInvocationCutoff},
+			{resumedID, "10:13:00", "10:40:00", 1, 410, SpanStartedAt, RootSpanStartedAtCutoff},
+		}},
+		{"three runs in one turn", []run{
+			{stoppedID, "10:01:00", "10:16:00", 2, 320, SpanInvocation, RootSpanInvocationCutoff},
+			{resumedID, "10:21:00", "10:25:00", 1, 410, SpanStartedAt, RootSpanStartedAtCutoff},
+			{thirdID, "10:26:00", "10:40:00", 0, 0, SpanStartedAt, RootSpanStartedAtCutoff},
+		}},
+		{"last run has no cutoff and no turn left", []run{
+			{stoppedID, "10:01:00", "10:16:00", 2, 320, SpanInvocation, RootSpanInvocationCutoff},
+			{resumedID, "10:21:00", "10:25:00", 1, 410, SpanStartedAt, RootSpanStartedAtCutoff},
+			{thirdID, "10:26:00", "", 0, 0, SpanStartedAt, RootSpanStartedAtSessionEnd},
+		}},
+		{"first run has no cutoff", []run{
+			{stoppedID, "10:01:00", "", 2, 320, SpanInvocation, RootSpanInvocationNextRun},
+			{resumedID, "10:18:00", "10:40:00", 1, 410, SpanStartedAt, RootSpanStartedAtCutoff},
+		}},
+		{"middle run has no cutoff and the next starts in its turn", []run{
+			{stoppedID, "10:01:00", "10:06:00", 1, 110, SpanInvocation, RootSpanInvocationCutoff},
+			{resumedID, "10:11:00", "", 1, 210, SpanStartedAt, RootSpanStartedAtNextRun},
+			{thirdID, "10:12:00", "", 1, 410, SpanStartedAt, RootSpanStartedAtSessionEnd},
+		}},
+		{"first run's cutoff is after the next run's start", []run{
+			{stoppedID, "10:01:00", "10:40:00", 2, 320, SpanInvocation, RootSpanInvocationNextRun},
+			{resumedID, "10:18:00", "10:40:00", 1, 410, SpanStartedAt, RootSpanStartedAtCutoff},
+		}},
+		{"cutoff, turn and next run at one instant", []run{
+			{stoppedID, "10:01:00", "10:20:00", 2, 320, SpanInvocation, RootSpanInvocationNextRun},
+			{resumedID, "10:20:00", "10:40:00", 1, 410, SpanStartedAt, RootSpanStartedAtCutoff},
+		}},
+		{"two runs with one start", []run{
+			{stoppedID, "10:01:00", "10:40:00", 1, 110, SpanInvocation, RootSpanInvocationNextRun},
+			{resumedID, "10:01:00", "10:40:00", 2, 620, SpanStartedAt, RootSpanStartedAtCutoff},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, _ := openStore(t)
+			const (
+				ticket  = "loom/shared-turn"
+				session = "sess-shared-turn"
+			)
+			stamp := func(clock string) string {
+				if clock == "" {
+					return ""
+				}
+				return "2026-09-10T" + clock + "Z"
+			}
+			var lines []string
+			for _, r := range tc.runs {
+				lines = append(lines,
+					`{"v":1,"kind":"run","run_id":"`+r.id+`","ticket":"`+ticket+`","runtime":"codex-cli","agent":"codex-cli","session_id":"`+session+`","started_at":"`+stamp(r.started)+`","ended_at":"2026-09-10T10:40:00Z","outcome":"stopped","reporting_cutoff":"`+stamp(r.cutoff)+`"}`,
+					`{"v":1,"kind":"execution","execution_id":"root-`+r.id+`","run_id":"`+r.id+`","execution_kind":"root","agent":"codex-cli","session_id":"`+session+`","started_at":"`+stamp(r.started)+`","ended_at":"2026-09-10T10:40:00Z","outcome":"stopped"}`)
+			}
+			importLines(t, st, lines...)
+			writeSession(t, st, resumedSession(session, ticket, time.Date(2026, 9, 10, 10, 0, 0, 0, time.UTC)))
+
+			turns, calls, tokens := 0, 0, int64(0)
+			for _, r := range tc.runs {
+				rep := build(t, st, r.id)
+				parent := rep.Metrics.Parent
+				if parent.Turns != r.turns || parent.TotalTokens != r.tokens {
+					t.Errorf("%s = %d turns %d tokens, want %d/%d", r.id, parent.Turns, parent.TotalTokens, r.turns, r.tokens)
+				}
+				if rep.Telemetry.RootSpan != r.span || rep.Time.RootSpan != r.bound {
+					t.Errorf("%s root span = %q/%q, want %q/%q", r.id, rep.Telemetry.RootSpan, rep.Time.RootSpan, r.span, r.bound)
+				}
+				wantState := StateComplete
+				if r.turns == 0 {
+					wantState = StatePartial
+				}
+				if rep.Telemetry.State != wantState {
+					t.Errorf("%s telemetry = %+v, want %s", r.id, rep.Telemetry, wantState)
+				}
+				if parent.TokenUsageUnavailable != (r.turns == 0) {
+					t.Errorf("%s token usage unavailable = %v with %d turns", r.id, parent.TokenUsageUnavailable, r.turns)
+				}
+				turns += parent.Turns
+				calls += parent.ToolCalls
+				tokens += parent.TotalTokens
+			}
+			if turns != 3 || calls != 3 || tokens != 730 {
+				t.Errorf("runs add up to %d turns %d calls %d tokens, want the session's 3/3/730", turns, calls, tokens)
+			}
+		})
+	}
+}
+
+// A run's figures do not depend on which runs are listed beside it.
+func TestSharedTurnAttributionIgnoresTheListedRange(t *testing.T) {
+	st, _ := openStore(t)
+	const (
+		ticket  = "loom/ranged-0001"
+		session = "sess-ranged"
+	)
+	var lines []string
+	for _, r := range []struct{ id, started, cutoff string }{
+		{"run-first", "2026-09-10T10:01:00Z", "2026-09-10T10:12:00Z"},
+		{"run-second", "2026-09-10T10:13:00Z", "2026-09-10T10:40:00Z"},
+	} {
+		lines = append(lines,
+			`{"v":1,"kind":"run","run_id":"`+r.id+`","ticket":"`+ticket+`","runtime":"codex-cli","agent":"codex-cli","session_id":"`+session+`","started_at":"`+r.started+`","ended_at":"`+r.cutoff+`","outcome":"stopped","reporting_cutoff":"`+r.cutoff+`"}`,
+			`{"v":1,"kind":"execution","execution_id":"root-`+r.id+`","run_id":"`+r.id+`","execution_kind":"root","agent":"codex-cli","session_id":"`+session+`","started_at":"`+r.started+`","ended_at":"`+r.cutoff+`","outcome":"stopped"}`)
+	}
+	importLines(t, st, lines...)
+	writeSession(t, st, resumedSession(session, ticket, time.Date(2026, 9, 10, 10, 0, 0, 0, time.UTC)))
+
+	table, err := pricing.Default()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := Summaries(st.DB(), table, time.Date(2026, 9, 10, 10, 13, 0, 0, time.UTC), time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].RunID != "run-second" || rows[0].TotalTokens != 410 {
+		t.Errorf("rows = %+v, want run-second alone without the turn run-first counts", rows)
+	}
+}
+
+// Of runs sharing an invocation, one whose record carries no start cannot be
+// placed, so its turns are a gap and the others' figures stand.
+func TestSharingRunWithNoStartIsAGap(t *testing.T) {
+	st, _ := openStore(t)
+	const (
+		ticket  = "loom/unstarted-0001"
+		session = "sess-unstarted"
+	)
+	importLines(t, st,
+		`{"v":1,"kind":"run","run_id":"run-unstarted","ticket":"`+ticket+`","runtime":"codex-cli","agent":"codex-cli","session_id":"`+session+`","outcome":"stopped"}`,
+		`{"v":1,"kind":"execution","execution_id":"root-unstarted","run_id":"run-unstarted","execution_kind":"root","agent":"codex-cli","session_id":"`+session+`","outcome":"stopped"}`,
+		`{"v":1,"kind":"run","run_id":"run-started","ticket":"`+ticket+`","runtime":"codex-cli","agent":"codex-cli","session_id":"`+session+`","started_at":"2026-09-10T10:01:00Z","outcome":"stopped","reporting_cutoff":"2026-09-10T10:40:00Z"}`,
+		`{"v":1,"kind":"execution","execution_id":"root-started","run_id":"run-started","execution_kind":"root","agent":"codex-cli","session_id":"`+session+`","started_at":"2026-09-10T10:01:00Z","outcome":"stopped"}`,
+	)
+	writeSession(t, st, resumedSession(session, ticket, time.Date(2026, 9, 10, 10, 0, 0, 0, time.UTC)))
+
+	unstarted, started := build(t, st, "run-unstarted"), build(t, st, "run-started")
+	if unstarted.Metrics.Parent.Turns != 0 || unstarted.Telemetry.RootSpan != SpanUnresolved || unstarted.Telemetry.State != StatePartial {
+		t.Errorf("unstarted = %d turns, telemetry %+v, want none and an unresolved span", unstarted.Metrics.Parent.Turns, unstarted.Telemetry)
+	}
+	if started.Metrics.Parent.Turns != 3 {
+		t.Errorf("started = %d turns, want all 3", started.Metrics.Parent.Turns)
+	}
+}
+
 func TestDeclaredRunStartingBeforeInvocationKeepsInvocationStart(t *testing.T) {
 	st, _ := openStore(t)
 	const (

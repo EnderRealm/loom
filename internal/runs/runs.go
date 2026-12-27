@@ -169,6 +169,17 @@ type Run struct {
 	// for a recorded run whose session holds no /work invocation spanning
 	// its start.
 	Lenses []workreport.LensAttempt `json:"lenses"`
+	// Sharing is every declared run metered over Invocation, this one
+	// included, by start and then run id. Nil for a run no record declared.
+	Sharing []InvocationRun `json:"-"`
+}
+
+// InvocationRun is what bounds one declared run among those sharing its
+// invocation. A zero time is one its record did not carry.
+type InvocationRun struct {
+	RunID           string
+	StartedAt       time.Time
+	ReportingCutoff time.Time
 }
 
 // ErrNotFound is returned by Load for a run id nothing declares or names.
@@ -186,7 +197,16 @@ func Load(db *sql.DB, runID string) (*Run, error) {
 		if err != nil {
 			return nil, err
 		}
-		return buildRecorded(db, *row, invocations)
+		recorded, err := joinAllRecorded(db, invocations)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range recorded {
+			if r.run.RunID == runID {
+				return buildRecorded(db, r, invocations)
+			}
+		}
+		return nil, fmt.Errorf("%w: %s", ErrNotFound, runID)
 	}
 	nodes, err := loadExecutions(db, runID)
 	if err != nil {
@@ -222,17 +242,20 @@ func Load(db *sql.DB, runID string) (*Run, error) {
 // time cannot be placed in a bounded range and is listed only when the range
 // is unbounded, the rule workreport applies.
 func List(db *sql.DB, since, until time.Time) ([]Run, error) {
-	recorded, err := loadRunRows(db, since, until)
-	if err != nil {
-		return nil, err
-	}
 	invocations, err := workreport.Invocations(db)
 	if err != nil {
 		return nil, err
 	}
+	recorded, err := joinAllRecorded(db, invocations)
+	if err != nil {
+		return nil, err
+	}
 	var out []Run
-	for _, row := range recorded {
-		run, err := buildRecorded(db, row, invocations)
+	for _, r := range recorded {
+		if !inRange(parseTime(r.run.StartedAt), since, until) {
+			continue
+		}
+		run, err := buildRecorded(db, r, invocations)
 		if err != nil {
 			return nil, err
 		}
@@ -342,10 +365,10 @@ func runColumns(db *sql.DB) (string, error) {
 		ended_at, outcome, reporting_cutoff, ` + rootTranscript + `, source_path, source_line`, nil
 }
 
-// loadRunRows reads every declared run in range. Fully drained before the
+// loadRunRows reads every declared run. Fully drained before the
 // per-run queries run: the summaries store allows one connection, so a
 // query issued while this cursor is open would wait on itself.
-func loadRunRows(db *sql.DB, since, until time.Time) ([]runRow, error) {
+func loadRunRows(db *sql.DB) ([]runRow, error) {
 	cols, err := runColumns(db)
 	if err != nil {
 		return nil, err
@@ -361,9 +384,7 @@ func loadRunRows(db *sql.DB, since, until time.Time) ([]runRow, error) {
 		if err != nil {
 			return nil, err
 		}
-		if inRange(parseTime(row.startedAt), since, until) {
-			out = append(out, row)
-		}
+		out = append(out, row)
 	}
 	return out, rows.Err()
 }
@@ -383,14 +404,64 @@ func loadRunRow(db *sql.DB, runID string) (*runRow, error) {
 	return &row, nil
 }
 
-// buildRecorded assembles a declared run. Its lens attempts come from the
-// /work invocation recognized in its transcript: the only one in the session,
-// or with several, the one whose span holds the run's start. A record naming
-// no transcript takes the one invocation inferJoin finds, and its root — a
+// recordedRun is a declared run joined to its transcript and invocation, with
+// what buildRecorded needs to finish it.
+type recordedRun struct {
+	run   *Run
+	nodes []*Node
+	// lensInvocation is the invocation its lens attempts are read from, nil
+	// when none was recognized.
+	lensInvocation *workreport.Invocation
+}
+
+// joinAllRecorded joins every declared run, whatever range a caller lists, so
+// that what a run shares its invocation with does not depend on the range.
+func joinAllRecorded(db *sql.DB, invocations []workreport.Invocation) ([]recordedRun, error) {
+	rows, err := loadRunRows(db)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]recordedRun, 0, len(rows))
+	sharing := map[string][]InvocationRun{}
+	for _, row := range rows {
+		r, err := joinRecorded(db, row, invocations)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+		if r.run.Invocation != nil {
+			key := invocationKey(*r.run.Invocation)
+			sharing[key] = append(sharing[key], InvocationRun{
+				RunID:           row.runID,
+				StartedAt:       parseTime(row.startedAt),
+				ReportingCutoff: parseTime(row.reportingCutoff),
+			})
+		}
+	}
+	for _, list := range sharing {
+		sort.Slice(list, func(i, j int) bool {
+			if !list[i].StartedAt.Equal(list[j].StartedAt) {
+				return list[i].StartedAt.Before(list[j].StartedAt)
+			}
+			return list[i].RunID < list[j].RunID
+		})
+	}
+	for _, r := range out {
+		if r.run.Invocation != nil {
+			r.run.Sharing = sharing[invocationKey(*r.run.Invocation)]
+		}
+	}
+	return out, nil
+}
+
+// joinRecorded reads a declared run's executions and joins it to its /work
+// invocation: the only one recognized in its transcript's session, or with
+// several, the one whose span holds the run's start. A record naming no
+// transcript takes the one invocation inferJoin finds, and its root — a
 // record that named none either — takes the same reference, unless the record
 // declared root_transcript "none". A named transcript outranks that
 // declaration: it is evidence, and the declaration only says none exists.
-func buildRecorded(db *sql.DB, row runRow, invocations []workreport.Invocation) (*Run, error) {
+func joinRecorded(db *sql.DB, row runRow, invocations []workreport.Invocation) (recordedRun, error) {
 	run := &Run{
 		RunID:            row.runID,
 		Ticket:           row.ticket,
@@ -410,11 +481,11 @@ func buildRecorded(db *sql.DB, row runRow, invocations []workreport.Invocation) 
 	}
 	nodes, err := loadExecutions(db, row.runID)
 	if err != nil {
-		return nil, err
+		return recordedRun{}, err
 	}
 	run.Diagnostics, err = loadDiagnostics(db, row.runID)
 	if err != nil {
-		return nil, err
+		return recordedRun{}, err
 	}
 	attach(run, nodes)
 	if run.Transcript == nil {
@@ -456,47 +527,54 @@ func buildRecorded(db *sql.DB, row runRow, invocations []workreport.Invocation) 
 			run.Diagnostics = append(run.Diagnostics, d)
 		}
 	}
+	r := recordedRun{run: run, nodes: nodes}
 	if ok {
-		run.Lenses, err = workreport.Lenses(db, inv, lensExecutions(nodes))
+		r.lensInvocation = &inv
+	}
+	if run.Root != nil && run.Root.Transcript != nil {
+		ref := *run.Root.Transcript
+		if metering, matched := SpanningInvocation(invocations, ref.Agent, ref.SessionID, parseTime(row.startedAt)); matched {
+			run.Invocation = &metering
+		} else if count := invocationsInSession(invocations, ref); count > 0 {
+			run.InvocationUnresolved = true
+			run.Diagnostics = append(run.Diagnostics, Diagnostic{
+				Code: DiagAmbiguousJoin, RunID: run.RunID, ExecutionID: run.Root.ExecutionID,
+				Detail: fmt.Sprintf("invocation attribution unresolved: session=%s/%s invocations=%d", ref.Agent, ref.SessionID, count),
+			})
+		}
+	}
+	return r, nil
+}
+
+func invocationsInSession(invocations []workreport.Invocation, ref TranscriptRef) int {
+	n := 0
+	for _, inv := range invocations {
+		if inv.Agent == ref.Agent && inv.SessionID == ref.SessionID {
+			n++
+		}
+	}
+	return n
+}
+
+// buildRecorded finishes a joined run with its lens attempts and the children
+// its transcripts are the only evidence of.
+func buildRecorded(db *sql.DB, r recordedRun, invocations []workreport.Invocation) (*Run, error) {
+	run := r.run
+	if r.lensInvocation != nil {
+		var err error
+		run.Lenses, err = workreport.Lenses(db, *r.lensInvocation, lensExecutions(r.nodes))
 		if err != nil {
 			return nil, err
 		}
 	}
-	if run.Root != nil && run.Root.Transcript != nil {
-		if metering, matched := SpanningInvocation(invocations, run.Root.Transcript.Agent, run.Root.Transcript.SessionID, parseTime(row.startedAt)); matched {
-			run.Invocation = &metering
-			// A Claude run's native Agent dispatches write no records; their
-			// subagents rows are the only evidence they ran under this root.
-			if err := attachSubagentRows(db, run, metering, nodes); err != nil {
-				return nil, err
-			}
-			runsInSession := 0
-			for _, candidate := range invocations {
-				if candidate.Agent == metering.Agent && candidate.SessionID == metering.SessionID {
-					runsInSession++
-				}
-			}
-			if err := attachCodexChildren(db, run, metering, runsInSession); err != nil {
-				return nil, err
-			}
+	if run.Invocation != nil {
+		// A Claude run's native Agent dispatches write no records; their
+		// subagents rows are the only evidence they ran under this root.
+		if err := attachSubagentRows(db, run, *run.Invocation, r.nodes); err != nil {
+			return nil, err
 		}
-	}
-	if run.Root != nil && run.Root.Transcript != nil {
-		ref := *run.Root.Transcript
-		if _, matched := SpanningInvocation(invocations, ref.Agent, ref.SessionID, parseTime(row.startedAt)); !matched {
-			count := 0
-			for _, candidate := range invocations {
-				if candidate.Agent == ref.Agent && candidate.SessionID == ref.SessionID {
-					count++
-				}
-			}
-			if count > 0 {
-				run.InvocationUnresolved = true
-				run.Diagnostics = append(run.Diagnostics, Diagnostic{
-					Code: DiagAmbiguousJoin, RunID: run.RunID, ExecutionID: run.Root.ExecutionID,
-					Detail: fmt.Sprintf("invocation attribution unresolved: session=%s/%s invocations=%d", ref.Agent, ref.SessionID, count),
-				})
-			}
+		if err := attachCodexChildren(db, run, *run.Invocation, invocationsInSession(invocations, *run.Root.Transcript)); err != nil {
+			return nil, err
 		}
 	}
 	return run, nil
@@ -865,7 +943,7 @@ func loadHistorical(db *sql.DB, invocations []workreport.Invocation, since, unti
 // recordedSessions is the set of invocations claimed by run or root identity,
 // else by an unambiguous ticket/time join. Only that invocation is suppressed.
 func recordedSessions(db *sql.DB, invocations []workreport.Invocation) (map[string]bool, error) {
-	rows, err := loadRunRows(db, time.Time{}, time.Time{})
+	rows, err := loadRunRows(db)
 	if err != nil {
 		return nil, err
 	}
