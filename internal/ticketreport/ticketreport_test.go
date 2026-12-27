@@ -334,6 +334,97 @@ func TestProjectKeepsItsOwnTickets(t *testing.T) {
 	}
 }
 
+// A ticket typed without its project is the qualified ticket it names when only
+// one in the database carries that id, whatever the project filter.
+func TestBareTicketFoldsIntoItsQualifiedOne(t *testing.T) {
+	st, path := openStore(t)
+	session(t, st, summary.AgentClaude, "s-bare", "folded-0001", clock(9, 0), dispatched(2))
+	session(t, st, summary.AgentClaude, "s-qualified", "loom/folded-0001", clock(11, 0), dispatched(1))
+	session(t, st, summary.AgentClaude, "s-declared-bare", "declared-0001", clock(12, 0), dispatched(1))
+	importLines(t, st, record("run-declared", "loom/declared-0001", "claude-code", "s-declared", iso(clock(13, 0)), iso(clock(13, 30)), "completed")...)
+
+	for _, project := range []string{"", "loom"} {
+		rep := load(t, path, day, time.Time{}, project)
+		if len(rep.Tickets) != 2 || rep.Totals.Runs != 4 {
+			t.Errorf("project %q: %d tickets over %d runs, want 2 over 4: %+v", project, len(rep.Tickets), rep.Totals.Runs, rep.Tickets)
+		}
+		folded := ticket(t, rep, "loom/folded-0001")
+		if got, want := rounds(folded.ReviewRounds), "total=3 max=2 measured=2"; folded.Runs != 2 || got != want {
+			t.Errorf("project %q: %d runs, %s, want 2 runs, %s", project, folded.Runs, got, want)
+		}
+		if n := ticket(t, rep, "loom/declared-0001").Runs; n != 2 {
+			t.Errorf("project %q: %d runs on the declared ticket, want 2", project, n)
+		}
+	}
+
+	// The qualified run is outside the range and still names the bare one.
+	rep := load(t, path, day, clock(10, 0), "loom")
+	if len(rep.Tickets) != 1 || ticket(t, rep, "loom/folded-0001").Runs != 1 {
+		t.Errorf("before the qualified run: %+v, want the bare run under loom/folded-0001", rep.Tickets)
+	}
+}
+
+// A bare id two projects share, or none has, says nothing about its project:
+// it is listed as typed and no project filter keeps it.
+func TestBareTicketWithoutOneMatchKeepsItsRow(t *testing.T) {
+	st, path := openStore(t)
+	session(t, st, summary.AgentClaude, "s-loom", "loom/shared-0001", clock(9, 0), dispatched(1))
+	session(t, st, summary.AgentClaude, "s-shared", "shared-0001", clock(10, 0), dispatched(1))
+	session(t, st, summary.AgentClaude, "s-lone", "lone-0001", clock(11, 0), dispatched(1))
+	importLines(t, st, record("run-ticket", "ticket/shared-0001", "claude-code", "s-ticket", iso(clock(15, 0)), iso(clock(15, 30)), "completed")...)
+
+	for _, tc := range []struct {
+		name    string
+		until   time.Time
+		project string
+		want    []RunsRank
+	}{
+		{"every run", time.Time{}, "", []RunsRank{{"lone-0001", 1}, {"loom/shared-0001", 1}, {"shared-0001", 1}, {"ticket/shared-0001", 1}}},
+		{"one project", time.Time{}, "loom", []RunsRank{{"loom/shared-0001", 1}}},
+		// Ambiguous in the database though only one match is in the range.
+		{"one match in range", clock(12, 0), "", []RunsRank{{"lone-0001", 1}, {"loom/shared-0001", 1}, {"shared-0001", 1}}},
+	} {
+		if got := load(t, path, day, tc.until, tc.project).Totals.TicketsByRuns; !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// What was typed after /work is the ticket as stated, so it can hold a slash and
+// be no qualified id: it is then no match for a bare one, nor a second match.
+func TestBareTicketIgnoresTextThatIsNotAnID(t *testing.T) {
+	st, path := openStore(t)
+	session(t, st, summary.AgentClaude, "s-alone-text", "resume loom/alone-0001", clock(9, 0), dispatched(1))
+	session(t, st, summary.AgentClaude, "s-alone", "alone-0001", clock(10, 0), dispatched(1))
+	session(t, st, summary.AgentClaude, "s-stated-text", "resume loom/stated-0001", clock(11, 0), dispatched(1))
+	session(t, st, summary.AgentClaude, "s-stated-bare", "stated-0001", clock(12, 0), dispatched(1))
+	session(t, st, summary.AgentClaude, "s-stated", "loom/stated-0001", clock(13, 0), dispatched(1))
+
+	for project, want := range map[string][]RunsRank{
+		"":     {{"loom/stated-0001", 2}, {"alone-0001", 1}, {"resume loom/alone-0001", 1}, {"resume loom/stated-0001", 1}},
+		"loom": {{"loom/stated-0001", 2}},
+	} {
+		if got := load(t, path, day, time.Time{}, project).Totals.TicketsByRuns; !reflect.DeepEqual(got, want) {
+			t.Errorf("project %q: %v, want %v", project, got, want)
+		}
+	}
+}
+
+// A project typed with no ticket after it is no match for the runs naming none.
+func TestBareTicketLeavesTicketlessRunsAlone(t *testing.T) {
+	st, path := openStore(t)
+	session(t, st, summary.AgentClaude, "s-project", "loom/", clock(9, 0), dispatched(1))
+	importLines(t, st, fmt.Sprintf(`{"v":1,"kind":"run","run_id":"run-anonymous","runtime":"cursor-cli","started_at":%q,"ended_at":%q,"outcome":"failed"}`, iso(clock(15, 0)), iso(clock(15, 5))))
+
+	rep := load(t, path, day, time.Time{}, "")
+	if len(rep.NoTicket.RunList) != 1 || rep.NoTicket.RunList[0].RunID != "run-anonymous" {
+		t.Errorf("no_ticket = %+v, want run-anonymous", rep.NoTicket.RunList)
+	}
+	if want := []RunsRank{{"loom/", 1}}; !reflect.DeepEqual(rep.Totals.TicketsByRuns, want) {
+		t.Errorf("tickets = %v, want %v", rep.Totals.TicketsByRuns, want)
+	}
+}
+
 func TestRankingsAreFullyOrdered(t *testing.T) {
 	st, path := openStore(t)
 	seedThreeRuns(t, st)

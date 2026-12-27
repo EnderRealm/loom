@@ -27,8 +27,10 @@ versioning follows [SemVer](https://semver.org/spec/v2.0.0.html).
   by agent and by outcome, review rounds in total and the most in one run, human
   interactions, and the first start and last end, with the tickets ranked by
   runs and by review rounds. Unmeasured figures are null, each sum says how many
-  runs it covers, and runs naming no ticket are listed apart. `--since`,
-  `--until` and `--project` narrow it. See README "Per-ticket rework report".
+  runs it covers, and runs naming no ticket are listed apart. A ticket stated
+  without its project is listed under its qualified id when only one matches.
+  `--since`, `--until` and `--project` narrow it. See README "Per-ticket rework
+  report".
 - Antigravity CLI (agy) sessions are captured, shipped and summarized under
   the agent `antigravity-cli`. The shipper reads the sessions
   dir from the `antigravity-cli` entry in warp's `~/.warp/harnesses.json` and,

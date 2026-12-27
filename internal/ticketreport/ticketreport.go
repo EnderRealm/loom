@@ -18,6 +18,7 @@ import (
 
 	"loom/internal/runreport"
 	"loom/internal/runs"
+	"loom/internal/sessionreport"
 	"loom/internal/workreport"
 )
 
@@ -41,7 +42,8 @@ type Report struct {
 	Totals   Totals   `json:"totals"`
 }
 
-// Ticket is one ticket, named as its runs state it.
+// Ticket is one ticket, under its qualified id where that is known: a run that
+// states a bare id is placed by qualifyTickets.
 type Ticket struct {
 	Ticket string `json:"ticket"`
 	Tally
@@ -124,7 +126,8 @@ type RoundsRank struct {
 
 // Load reads dbPath and reports every run started in [since, until) by ticket.
 // A zero since or until is unbounded, and a run with no start is reported only
-// when both are. A non-empty project keeps the tickets whose id it qualifies.
+// when both are. A non-empty project keeps the tickets whose id it qualifies,
+// once a bare id that names only one ticket has been resolved to it.
 func Load(dbPath string, since, until time.Time, project string) (*Report, error) {
 	db, table, err := runreport.Open(dbPath)
 	if err != nil {
@@ -142,6 +145,9 @@ func Load(dbPath string, since, until time.Time, project string) (*Report, error
 			return nil, err
 		}
 		list = append(list, undeclared...)
+	}
+	if err := qualifyTickets(db, list); err != nil {
+		return nil, err
 	}
 	if project != "" {
 		var kept []runs.Run
@@ -175,6 +181,60 @@ func Load(dbPath string, since, until time.Time, project string) (*Report, error
 		out.Until = until.Format(time.RFC3339)
 	}
 	return out, nil
+}
+
+// qualifyTickets gives each run stating a bare ticket id the qualified id it
+// stands for, when exactly one in the database ends in it. The ids come from
+// every run rather than from list, so that what a ticket is called does not
+// depend on the range being reported. A stated ticket is whatever was typed
+// after /work, so one holding a slash is not always a qualified id.
+func qualifyTickets(db *sql.DB, list []runs.Run) error {
+	stated, err := statedTickets(db)
+	if err != nil {
+		return err
+	}
+	qualified := map[string][]string{}
+	seen := map[string]bool{}
+	for _, id := range stated {
+		if !sessionreport.Qualified(id) || seen[id] {
+			continue
+		}
+		seen[id] = true
+		_, bare, _ := strings.Cut(id, "/")
+		qualified[bare] = append(qualified[bare], id)
+	}
+	for i := range list {
+		if ids := qualified[list[i].Ticket]; len(ids) == 1 {
+			list[i].Ticket = ids[0]
+		}
+	}
+	return nil
+}
+
+// statedTickets is the ticket of every declared run and every /work invocation
+// in the database, repeats included.
+func statedTickets(db *sql.DB) ([]string, error) {
+	invocations, err := workreport.Invocations(db)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, inv := range invocations {
+		out = append(out, inv.Ticket)
+	}
+	rows, err := db.Query(`SELECT DISTINCT ticket FROM runs WHERE ticket IS NOT NULL`)
+	if err != nil {
+		return nil, fmt.Errorf("query run tickets: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
 }
 
 // measure reads one run's figures off its record and its report.

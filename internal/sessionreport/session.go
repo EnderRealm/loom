@@ -222,7 +222,7 @@ func newSession(r sessionRow, project string, assoc associations) Session {
 		s.DurationMs = &ms
 	}
 	for _, run := range s.Runs {
-		if run.attributed && run.Ticket != nil && qualified(*run.Ticket) {
+		if run.attributed && run.Ticket != nil && Qualified(*run.Ticket) {
 			s.addTicket(*run.Ticket, BasisRun)
 		}
 	}
@@ -246,8 +246,9 @@ func (s *Session) addTicket(id, basis string) {
 	s.Tickets = append(s.Tickets, TicketRef{ID: id, Basis: []string{basis}})
 }
 
-// qualified reports whether id names its project as well as its ticket.
-func qualified(id string) bool {
+// Qualified reports whether id names its project as well as its ticket.
+// Exported for internal/ticketreport, which reads the same stated tickets.
+func Qualified(id string) bool {
 	ns, bare := ticket.ParseNamespacedID(id)
 	return ns != "" && bare != "" && !strings.ContainsAny(id, " \t\n")
 }
@@ -293,7 +294,7 @@ func loadAssociations(db *sql.DB) (associations, error) {
 			if !inferred {
 				out.CommittedAt = timePtr(c.CommittedAt)
 			}
-			if qualified(c.TicketID) {
+			if Qualified(c.TicketID) {
 				out.Ticket = &c.TicketID
 			}
 			ref := runs.TranscriptRef{Agent: c.Agent, SessionID: c.SessionID}
