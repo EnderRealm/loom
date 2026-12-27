@@ -112,7 +112,7 @@ func pricedDescendantCost(rep *Report) *float64 {
 // ListSummaries opens dbPath the way Load does and summarizes every run
 // started in [since, until), in runs.List order.
 func ListSummaries(dbPath string, since, until time.Time) ([]Summary, error) {
-	db, table, err := open(dbPath)
+	db, table, err := Open(dbPath)
 	if err != nil {
 		return nil, err
 	}
@@ -120,25 +120,40 @@ func ListSummaries(dbPath string, since, until time.Time) ([]Summary, error) {
 	return Summaries(db, table, since, until)
 }
 
-// Summaries builds each run in range and reduces it. Session rows are shared
-// across the builders: several recorded runs commonly occupy one transcript,
-// and reading that transcript once keeps the list proportional to the corpus
-// rather than the number of runs times the corpus.
+// Summaries builds each run in range and reduces it.
 func Summaries(db *sql.DB, table *pricing.Table, since, until time.Time) ([]Summary, error) {
 	list, err := runs.List(db, since, until)
 	if err != nil {
 		return nil, err
 	}
 	out := make([]Summary, 0, len(list))
+	err = BuildEach(db, table, list, func(_ *runs.Run, rep *Report) error {
+		out = append(out, SummaryOf(rep))
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// BuildEach builds each run's report in list order and hands it to visit,
+// holding none of them. Session rows are shared across the builders: several
+// recorded runs commonly occupy one transcript, and reading that transcript
+// once keeps the pass proportional to the corpus rather than the number of runs
+// times the corpus.
+func BuildEach(db *sql.DB, table *pricing.Table, list []runs.Run, visit func(*runs.Run, *Report) error) error {
 	sessions := map[runs.TranscriptRef]*sessionData{}
 	for i := range list {
 		rep, err := buildWithSessions(db, &list[i], table, sessions)
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", list[i].RunID, err)
+			return fmt.Errorf("%s: %w", list[i].RunID, err)
 		}
-		out = append(out, SummaryOf(rep))
+		if err := visit(&list[i], rep); err != nil {
+			return err
+		}
 	}
-	return out, nil
+	return nil
 }
 
 // Detail is one run as a reader inspects it: the report, the complete body
@@ -156,7 +171,7 @@ type Detail struct {
 
 // LoadDetail opens dbPath the way Load does and reads the run's detail.
 func LoadDetail(dbPath, runID string) (*Detail, error) {
-	db, table, err := open(dbPath)
+	db, table, err := Open(dbPath)
 	if err != nil {
 		return nil, err
 	}

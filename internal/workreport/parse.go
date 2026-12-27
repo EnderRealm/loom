@@ -253,6 +253,15 @@ func (d *dispatchLines) scan(text string) {
 	}
 }
 
+// iterations is Run.ReviewIterations: the highest round named, or nil when the
+// run wrote no commitment line.
+func (d dispatchLines) iterations() *int {
+	if d.count == 0 {
+		return nil
+	}
+	return &d.maxRound
+}
+
 // commitment is one commitment line as the attempt model reads it: the round
 // it named, the lenses it committed to, and where it sits in its text. A line
 // whose round cannot be read places nothing and is skipped there; the

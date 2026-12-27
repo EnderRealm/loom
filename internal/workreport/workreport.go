@@ -282,6 +282,32 @@ func Invocations(db *sql.DB) ([]Invocation, error) {
 	return out, nil
 }
 
+// ReviewIterations is Run.ReviewIterations for one invocation, read without the
+// rest of the compliance analysis. Exported for internal/ticketreport, whose
+// rounds are this report's.
+func ReviewIterations(db *sql.DB, inv Invocation) (*int, error) {
+	rows, err := db.Query(`
+		SELECT assistant_text FROM turns
+		WHERE agent = ? AND session_id = ? AND idx BETWEEN ? AND ? ORDER BY idx
+	`, inv.Agent, inv.SessionID, inv.TurnIdx, inv.EndIdx)
+	if err != nil {
+		return nil, fmt.Errorf("query commitment lines: %w", err)
+	}
+	defer rows.Close()
+	var lines dispatchLines
+	for rows.Next() {
+		var assistant sql.NullString
+		if err := rows.Scan(&assistant); err != nil {
+			return nil, err
+		}
+		lines.scan(assistant.String)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return lines.iterations(), nil
+}
+
 // invocationRow is one /work invocation turn plus the identity it belongs to.
 type invocationRow struct {
 	agent        string
@@ -596,10 +622,7 @@ func analyze(inv invocationRow, endIdx int, endsAt time.Time, data *sessionData)
 		}
 	}
 
-	if lines.count > 0 {
-		rounds := lines.maxRound
-		run.ReviewIterations = &rounds
-	}
+	run.ReviewIterations = lines.iterations()
 	// One response reaches the model more than once — a task can notify
 	// twice, a run can re-quote a verdict — so a report is counted once per
 	// response id, and a superseded attempt's response still counts: it was

@@ -191,6 +191,24 @@ loom run-report --run transcript:claude-code:<session>:0 | jq '.telemetry.gaps'
 - **Breakdowns and the tree.** `executions` lists every node depth-first, root first, then the unresolved ones (`placement`), each with its own span's metrics and duration; `stages` groups stage attempts by `(stage, occurrence)` with a `retries` count; `lenses` joins the lens execution records with the transcript's lens attempts on `(lens, round, attempt)`, listing an attempt from either side alone, each with an `attribution` — `execution` where a record joined, `transcript` where only the transcript paired a response (a native subagent lens writes no record), `unknown` where neither stands behind it; `attempts` is the flat retry view. `tree`, `unresolved` and `diagnostics` are the run as `internal/runs` reads it, with every empty list rendered `[]`.
 - **A missing rate leaves the metrics standing.** Cost is priced as `cost-report` prices it, at the rates in `internal/pricing/rates.json` in force at the run's start; a model the table does not carry ([coverage](docs/pricing.md)) leaves `cost_usd` null, `pricing.available` false and the cause in `pricing_warnings`, and every other figure is still reported. Each scope is priced on its own — a Claude parent at Claude's rates and semantics, a Codex descendant at OpenAI's — and the total is their sum, or null when any scope in it is. `pricing` names the table's currency, source and checked date. An unknown run id is an error (`run not found: <id>`); a `summaries.db` older than schema 9 is refused until `loom summarize --rebuild`.
 
+### Per-ticket rework report
+
+`loom ticket-report` adds the runs in `summaries.db` up by ticket, across every agent: how many runs each ticket took, on which agents and to which outcomes, how many review rounds and human interactions they cost, and when the first started and the last ended. It answers what the reports above cannot without reading run after run — which tickets cost the most rework.
+
+```sh
+loom ticket-report --since 2026-08-01 > before.json
+loom ticket-report --since 2026-08-01 --project loom | jq '.totals.tickets_by_review_rounds[:10]'
+```
+
+- **A run is what `run-report` calls one**: a declared `/work` or Weft run, or a `/work` invocation recognized from its transcript. `runs_by_agent` keys it by runtime (`claude-code`, `codex-cli`, `cursor-cli`, `antigravity-cli`, `weft`, or `unknown` when it states none) and `runs_by_outcome` by `run-report`'s outcome: `completed`, `failed`, `stopped`, `running` or `unknown`. A run is counted under the ticket it states. A start that was refused writes no run record, so refusals are not counted.
+- **Review rounds are `work-report`'s `review_iterations`** for the `/work` invocation a run is joined to. A Weft run has no invocation; its figure is the highest pass through its review stage. `total` counts each invocation once: a run stopped for an answer and resumed in the same session is several runs in one invocation, each of which reads that invocation's rounds, and adding them per run would multiply them. Where a resumed run numbers its rounds from 1 again, the invocation's highest round is still the figure, so `total` can be low there. A run on another ticket than its invocation's has no figure.
+- **Human interactions are `run-report`'s** parent-scope figure, summed over the runs whose own transcript could be read.
+- **Null means unmeasurable, never zero.** `runs_measured` beside each sum says how many of the ticket's runs it covers, so a partial sum does not read as a whole one. `first_started_at` and `last_ended_at` are null when no run has one; a run still going has no end, so `last_ended_at` is the latest end so far while `runs_by_outcome.running` is above zero.
+- **Runs naming no ticket are under `no_ticket`**, tallied the same way and listed in `run_list`. They are in `totals`, and since they cannot be placed in a project either, `--project` keeps them. A run known only from its executions has no start, so it is listed only when neither `--since` nor `--until` is given.
+- **`totals` ranks tickets** by runs and by review rounds, ties in ticket-id order. A ticket with no measured rounds is absent from the second ranking.
+- **Friction is not reported**, because only Claude sessions write friction rows today and a count here would read as one across agents.
+- **JSON only, and diff-stable**, on `work-report`'s terms: the same `--since`/`--until`/`--db` flags, applied to when a run started, and no generation timestamp. A missing `summaries.db`, or one older than schema 12, is an error.
+
 ### Sessions and their events
 
 `loom sessions` lists the sessions of a set of tk projects over a time range, each with its identity, start and end, summary figures, the runs and tickets it is recorded under, the commits it landed and where its transcript stands. `loom session-report` follows one session to its tool usage and its time-ordered events. Both print one JSON document for a program to read; `docs/session-report.md` is the contract.
@@ -582,6 +600,7 @@ rm -f ~/.local/bin/loom
 | `loom work-report`            | `/work`-run compliance metrics from the summary DB, as JSON.                |
 | `loom cost-report`            | Per-`/work`-run cost — turns, tokens, tools, time, conditions — as JSON.    |
 | `loom run-report --run <id>`  | One run's tree with parent, descendant and total metrics, as JSON.          |
+| `loom ticket-report`          | Runs, outcomes, review rounds and human interactions per ticket, as JSON. See [Per-ticket rework report](#per-ticket-rework-report). |
 | `loom sessions [--project <name>]...` | Sessions of a set of projects over a time range, as JSON. See [Sessions and their events](#sessions-and-their-events). |
 | `loom session-report --agent <a> --session <id>` | One session's tool usage, commits, delivery and events, as JSON. |
 | `loom samples --host <h> --since <t> --until <t>` | A host's metric samples in `[since, until)`, as a JSON array of the lines as written. |

@@ -462,7 +462,7 @@ type Attempt struct {
 
 // Load opens dbPath read-only and reports the run.
 func Load(dbPath, runID string) (*Report, error) {
-	db, table, err := open(dbPath)
+	db, table, err := Open(dbPath)
 	if err != nil {
 		return nil, err
 	}
@@ -474,9 +474,10 @@ func Load(dbPath, runID string) (*Report, error) {
 	return Build(db, run, table)
 }
 
-// open is the one way this package reads a database: read-only, at a schema
+// Open is the one way this package reads a database: read-only, at a schema
 // that holds the execution and lens tables, priced from the default table.
-func open(dbPath string) (*sql.DB, *pricing.Table, error) {
+// Exported for internal/ticketreport, which builds from the same database.
+func Open(dbPath string) (*sql.DB, *pricing.Table, error) {
 	if _, err := os.Stat(dbPath); err != nil {
 		return nil, nil, fmt.Errorf("summaries.db not found at %s — run `loom summarize`", dbPath)
 	}
