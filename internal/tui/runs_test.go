@@ -1025,3 +1025,25 @@ func TestRunDetailTokensComeOnlyFromRecordedUsage(t *testing.T) {
 		t.Errorf("pending lens line = %q, want pending with tokens unavailable", lensLine)
 	}
 }
+
+// Only an execution another one counts names a counter; one left out for a
+// reason, or placed nowhere, says so.
+func TestRunDetailSaysWhyAnExecutionIsUncounted(t *testing.T) {
+	for _, tc := range []struct {
+		em   runreport.ExecutionMetrics
+		want string
+	}{
+		{runreport.ExecutionMetrics{Counted: true}, "counted"},
+		{runreport.ExecutionMetrics{CountedBy: "exec-other"}, "uncounted, by exec-other"},
+		{runreport.ExecutionMetrics{Excluded: runreport.ExcludedAttributedToSharingRun}, "excluded"},
+		{runreport.ExecutionMetrics{Placement: runreport.PlacementTree}, "unresolved"},
+	} {
+		tc.em.ExecutionID = "exec"
+		node := &runs.Node{ExecutionID: "exec", Kind: runs.KindSubagent}
+		m := newRunDetailModel("r", 0, 160, 40)
+		m.setDetail(&runreport.Detail{Report: &runreport.Report{Tree: node, Executions: []runreport.ExecutionMetrics{tc.em}}}, nil)
+		if line := stripANSI(m.nodeLine(treeNode{n: node}, false, 160)); !strings.HasSuffix(line, "  "+tc.want) {
+			t.Errorf("line = %q, want it to end %q", line, tc.want)
+		}
+	}
+}

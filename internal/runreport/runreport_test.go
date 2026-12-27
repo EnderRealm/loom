@@ -599,6 +599,224 @@ func TestRunsSharingAnInvocationNeverShareATurn(t *testing.T) {
 	}
 }
 
+// A dispatch the root's transcript is the only evidence of counts in one of the
+// runs sharing the invocation, and the others list it with the reason. The
+// session is resumedSession's: turns at 10:00-10:05, 10:10-10:15 and
+// 10:20-10:40.
+func TestRunsSharingAnInvocationNeverShareADispatch(t *testing.T) {
+	type run struct{ id, started, cutoff string }
+	type dispatch struct {
+		name, started string
+		turn          int
+		// owner counts the dispatch, unless afterCutoff; "" is no run.
+		owner       string
+		afterCutoff bool
+		// recorded is a run whose own records declare the dispatch.
+		recorded string
+	}
+	const (
+		stoppedID = "a-run"
+		resumedID = "b-run"
+	)
+	stopped, resumed := run{stoppedID, "10:01:00", "10:12:00"}, run{resumedID, "10:21:00", "10:38:00"}
+	for _, tc := range []struct {
+		name       string
+		agent      summary.Agent
+		runs       []run
+		dispatches []dispatch
+	}{
+		{"claude: each run dispatches in its own turn", summary.AgentClaude, []run{stopped, resumed}, []dispatch{
+			{name: "first", started: "10:02:00", turn: 0, owner: stoppedID},
+			{name: "second", started: "10:25:00", turn: 2, owner: resumedID},
+		}},
+		{"claude: each run's summarizer", summary.AgentClaude, []run{stopped, resumed}, []dispatch{
+			{name: "first", started: "10:13:00", turn: 1, owner: stoppedID, afterCutoff: true},
+			{name: "second", started: "10:39:00", turn: 2, owner: resumedID, afterCutoff: true},
+		}},
+		{"claude: both runs in one turn", summary.AgentClaude, []run{{stoppedID, "10:20:10", "10:24:00"}, {resumedID, "10:26:00", "10:38:00"}}, []dispatch{
+			{name: "first", started: "10:22:00", turn: 2, owner: stoppedID},
+			{name: "between", started: "10:25:00", turn: 2, owner: stoppedID, afterCutoff: true},
+			{name: "second", started: "10:30:00", turn: 2, owner: resumedID},
+		}},
+		{"claude: first run has no cutoff", summary.AgentClaude, []run{{stoppedID, "10:01:00", ""}, resumed}, []dispatch{
+			{name: "first", started: "10:11:00", turn: 1, owner: stoppedID},
+			{name: "opening", started: "10:20:30", turn: 2, owner: stoppedID},
+			{name: "second", started: "10:25:00", turn: 2, owner: resumedID},
+		}},
+		{"claude: before the resumed run's record in its opening turn", summary.AgentClaude, []run{stopped, resumed}, []dispatch{
+			{name: "opening", started: "10:20:30", turn: 2, owner: resumedID},
+		}},
+		{"claude: before the first run's record", summary.AgentClaude, []run{stopped, resumed}, []dispatch{
+			{name: "early", started: "10:00:30", turn: 0, owner: stoppedID},
+		}},
+		{"claude: no start time", summary.AgentClaude, []run{stopped, resumed}, []dispatch{
+			{name: "first", turn: 1, owner: stoppedID},
+			{name: "second", turn: 2, owner: resumedID},
+		}},
+		{"claude: a run with no start", summary.AgentClaude, []run{{stoppedID, "", ""}, resumed}, []dispatch{
+			{name: "first", started: "10:02:00", turn: 0, owner: resumedID},
+		}},
+		{"claude: no run has a start", summary.AgentClaude, []run{{stoppedID, "", ""}, {resumedID, "", ""}}, []dispatch{
+			{name: "first", started: "10:02:00", turn: 0},
+		}},
+		{"claude: recorded by the other run", summary.AgentClaude, []run{stopped, resumed}, []dispatch{
+			{name: "first", started: "10:02:00", turn: 0, owner: resumedID, recorded: resumedID},
+			{name: "second", started: "10:25:00", turn: 2, owner: stoppedID, recorded: stoppedID},
+		}},
+		{"codex: each run dispatches in its own turn", summary.AgentCodex, []run{stopped, resumed}, []dispatch{
+			{name: "first", started: "10:02:00", owner: stoppedID},
+			{name: "late", started: "10:14:00", owner: stoppedID},
+			{name: "opening", started: "10:20:30", owner: resumedID},
+			{name: "second", started: "10:25:00", owner: resumedID},
+		}},
+		{"codex: recorded by the other run", summary.AgentCodex, []run{stopped, resumed}, []dispatch{
+			{name: "first", started: "10:02:00", owner: resumedID, recorded: resumedID},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, _ := openStore(t)
+			const (
+				ticket  = "loom/shared-dispatch"
+				session = "sess-shared-dispatch"
+			)
+			stamp := func(clock string) string {
+				if clock == "" {
+					return ""
+				}
+				return "2026-09-10T" + clock + "Z"
+			}
+			agent := string(tc.agent)
+			var lines []string
+			for _, r := range tc.runs {
+				lines = append(lines,
+					`{"v":1,"kind":"run","run_id":"`+r.id+`","ticket":"`+ticket+`","runtime":"`+agent+`","agent":"`+agent+`","session_id":"`+session+`","started_at":"`+stamp(r.started)+`","ended_at":"2026-09-10T10:40:00Z","outcome":"stopped","reporting_cutoff":"`+stamp(r.cutoff)+`"}`,
+					`{"v":1,"kind":"execution","execution_id":"root-`+r.id+`","run_id":"`+r.id+`","execution_kind":"root","agent":"`+agent+`","session_id":"`+session+`","started_at":"`+stamp(r.started)+`","ended_at":"2026-09-10T10:40:00Z","outcome":"stopped"}`)
+			}
+			model := codexModel
+			if tc.agent == summary.AgentClaude {
+				model = claudeModel
+			}
+			parent := resumedSession(session, ticket, time.Date(2026, 9, 10, 10, 0, 0, 0, time.UTC))
+			parent.Agent = tc.agent
+			for i := range parent.Turns {
+				parent.Turns[i].Model = model
+			}
+			input := func(i int) int64 { return int64(1000 << i) }
+			for i, d := range tc.dispatches {
+				sub := summary.Subagent{ParentTurnIdx: d.turn, AgentType: "coder", ToolUseID: "toolu_" + d.name,
+					Usage: &summary.SubagentUsage{Model: model, InputTokens: input(i)}}
+				if d.started != "" {
+					start := parseTime(stamp(d.started))
+					sub.SessionID, sub.StartedAt, sub.EndedAt = "agent-"+d.name, start, start.Add(time.Minute)
+					child := oneTurn(tc.agent, sub.SessionID, model, sub.StartedAt, sub.EndedAt, input(i), 0, 0, summary.KindEdit, 100)
+					child.ParentSessionID, child.ParentToolCallID = session, sub.ToolUseID
+					writeSession(t, st, child)
+				}
+				if tc.agent == summary.AgentClaude {
+					parent.Subagents = append(parent.Subagents, sub)
+				}
+				if d.recorded != "" {
+					lines = append(lines, `{"v":1,"kind":"execution","execution_id":"recorded-`+d.name+`","run_id":"`+d.recorded+`","parent_execution_id":"root-`+d.recorded+`","execution_kind":"subagent","agent":"`+agent+`","session_id":"`+sub.SessionID+`","dispatch_id":"`+sub.ToolUseID+`","started_at":"`+stamp(d.started)+`","ended_at":"2026-09-10T10:40:00Z","outcome":"completed"}`)
+				}
+			}
+			importLines(t, st, lines...)
+			writeSession(t, st, parent)
+
+			for _, r := range tc.runs {
+				rep := build(t, st, r.id)
+				gaps := strings.Join(rep.Telemetry.Gaps, "\n")
+				var want int64
+				for i, d := range tc.dispatches {
+					counted, listed := 0, 0
+					for _, em := range rep.Executions {
+						if em.DispatchID != "toolu_"+d.name {
+							continue
+						}
+						listed++
+						if em.Counted {
+							counted++
+						}
+						excluded := ""
+						switch {
+						case d.owner != "" && d.owner != r.id:
+							excluded = ExcludedAttributedToSharingRun
+						case d.afterCutoff:
+							excluded = ExcludedAfterReportingCutoff
+						}
+						if em.Excluded != excluded || em.Metrics.TotalTokens != input(i) {
+							t.Errorf("%s lists %s excluded %q with %d tokens, want %q with its own %d", r.id, d.name, em.Excluded, em.Metrics.TotalTokens, excluded, input(i))
+						}
+						if named := strings.Contains(gaps, em.ExecutionID); excluded != "" && named || d.owner == "" && !named {
+							t.Errorf("%s gaps = %q with %s owned by %q", r.id, gaps, d.name, d.owner)
+						}
+					}
+					wantCounted := 0
+					if d.owner == r.id && !d.afterCutoff {
+						wantCounted = 1
+						want += input(i)
+					}
+					if listed == 0 || counted != wantCounted {
+						t.Errorf("%s lists %s %d times and counts it %d, want listed and counted %d", r.id, d.name, listed, counted, wantCounted)
+					}
+				}
+				m := rep.Metrics
+				if m.Descendants.TotalTokens != want || m.Total.TotalTokens != m.Parent.TotalTokens+want {
+					t.Errorf("%s tokens = parent %d descendants %d total %d, want descendants %d and their sum", r.id,
+						m.Parent.TotalTokens, m.Descendants.TotalTokens, m.Total.TotalTokens, want)
+				}
+			}
+		})
+	}
+}
+
+// What a dispatch dispatched counts where the dispatch does, though it started
+// after the next run did.
+func TestNestedDispatchFollowsItsTopLevelDispatch(t *testing.T) {
+	st, _ := openStore(t)
+	const (
+		ticket  = "loom/nested-dispatch"
+		session = "sess-nested-dispatch"
+	)
+	var lines []string
+	for _, r := range []struct{ id, started, cutoff string }{
+		{"a-run", "2026-09-10T10:01:00Z", "2026-09-10T10:12:00Z"},
+		{"b-run", "2026-09-10T10:21:00Z", "2026-09-10T10:38:00Z"},
+	} {
+		lines = append(lines,
+			`{"v":1,"kind":"run","run_id":"`+r.id+`","ticket":"`+ticket+`","runtime":"cursor-cli","agent":"cursor-cli","session_id":"`+session+`","started_at":"`+r.started+`","ended_at":"`+r.cutoff+`","outcome":"stopped","reporting_cutoff":"`+r.cutoff+`"}`,
+			`{"v":1,"kind":"execution","execution_id":"root-`+r.id+`","run_id":"`+r.id+`","execution_kind":"root","agent":"cursor-cli","session_id":"`+session+`","started_at":"`+r.started+`","ended_at":"`+r.cutoff+`","outcome":"stopped"}`)
+	}
+	importLines(t, st, lines...)
+	begin := time.Date(2026, 9, 10, 10, 0, 0, 0, time.UTC)
+	parent := resumedSession(session, ticket, begin)
+	parent.Agent = summary.AgentCursor
+	parent.ToolCalls[1].CallID, parent.ToolCalls[1].ChildSessionID = "call-child", "child"
+	child := oneTurn(summary.AgentCursor, "child", codexModel, begin.Add(11*time.Minute), begin.Add(30*time.Minute), 1, 0, 1, summary.KindTask, 100)
+	child.ParentSessionID, child.ParentToolCallID = session, "call-child"
+	child.ToolCalls[0].CallID, child.ToolCalls[0].ChildSessionID = "call-grandchild", "grandchild"
+	grandchild := oneTurn(summary.AgentCursor, "grandchild", codexModel, begin.Add(25*time.Minute), begin.Add(26*time.Minute), 1, 0, 1, summary.KindEdit, 100)
+	grandchild.ParentSessionID, grandchild.ParentToolCallID = "child", "call-grandchild"
+	for _, s := range []*summary.SessionSummary{parent, child, grandchild} {
+		writeSession(t, st, s)
+	}
+
+	for _, w := range []struct {
+		runID, excluded string
+		descendants     int
+	}{{"a-run", "", 2}, {"b-run", ExcludedAttributedToSharingRun, 0}} {
+		rep := build(t, st, w.runID)
+		for _, name := range []string{"child", "grandchild"} {
+			em := execution(t, rep, "transcript:cursor-cli:"+name)
+			if em.Counted != (w.excluded == "") || em.Excluded != w.excluded {
+				t.Errorf("%s %s: counted %v excluded %q, want excluded %q", w.runID, name, em.Counted, em.Excluded, w.excluded)
+			}
+		}
+		if got := rep.Metrics.Descendants.Executions; got != w.descendants {
+			t.Errorf("%s descendants = %d, want %d", w.runID, got, w.descendants)
+		}
+	}
+}
+
 // A run's figures do not depend on which runs are listed beside it.
 func TestSharedTurnAttributionIgnoresTheListedRange(t *testing.T) {
 	st, _ := openStore(t)

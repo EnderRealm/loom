@@ -160,6 +160,13 @@ versioning follows [SemVer](https://semver.org/spec/v2.0.0.html).
   invocation also no longer count a turn twice: a run ends where the next one
   starts, and a turn two runs ran in counts in the earlier. A run left with no
   turn of its own is `partial` with a gap naming it, where it read `complete`.
+- `loom run-report` counts a subagent dispatch in at most one run. Declared runs
+  sharing an invocation each counted the dispatches of the others, so a resumed
+  run added the stopped run's subagents, and Codex and Cursor child sessions, to
+  its descendant and total usage and cost. A dispatch now counts in the run that
+  records it or was the last started when it began; the others list it with
+  `excluded: attributed_to_sharing_run`. The TUI's execution detail shows such
+  an execution as excluded.
 
 ## [1.15.0] — 2026-11-25 — Machine-readable status
 

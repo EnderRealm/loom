@@ -631,7 +631,9 @@ func (m runDetailModel) nodeLine(tn treeNode, selected bool, width int) string {
 	}
 	counted := sel.Foreground(colorMuted).Render("counted")
 	switch {
-	case em.Placement == runreport.PlacementUnresolved && em.CountedBy == "" && !em.Counted:
+	case em.Excluded != "":
+		counted = sel.Foreground(colorMuted).Render("excluded")
+	case em.CountedBy == "" && !em.Counted:
 		counted = sel.Foreground(colorWarning).Render("unresolved")
 	case !em.Counted:
 		counted = sel.Foreground(colorMuted).Render("uncounted, by " + truncate(sanitize(em.CountedBy), 20))

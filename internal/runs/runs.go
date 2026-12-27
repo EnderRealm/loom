@@ -124,10 +124,13 @@ type Node struct {
 	EndedAt           string         `json:"ended_at"`
 	// DurationMs is an observed dispatch duration when transcript bounds
 	// are unavailable; it never supplies synthetic timestamps.
-	DurationMs *int64     `json:"duration_ms,omitempty"`
-	Outcome    string     `json:"outcome"`
-	Source     *SourceRef `json:"source"`
-	Children   []*Node    `json:"children"`
+	DurationMs *int64 `json:"duration_ms,omitempty"`
+	// ParentTurnIdx is the turn that dispatched a node attached from its
+	// parent's transcript; nil where the transcript does not say.
+	ParentTurnIdx *int       `json:"-"`
+	Outcome       string     `json:"outcome"`
+	Source        *SourceRef `json:"source"`
+	Children      []*Node    `json:"children"`
 }
 
 // Diagnostic is one thing the importer or the loader could not resolve.
@@ -174,12 +177,19 @@ type Run struct {
 	Sharing []InvocationRun `json:"-"`
 }
 
-// InvocationRun is what bounds one declared run among those sharing its
+// InvocationRun is what tells one declared run from the others sharing its
 // invocation. A zero time is one its record did not carry.
 type InvocationRun struct {
 	RunID           string
 	StartedAt       time.Time
 	ReportingCutoff time.Time
+	recorded        []*Node
+}
+
+// Declares reports whether the run's own records already stand for n, a
+// dispatch attached from the transcript.
+func (r InvocationRun) Declares(n *Node) bool {
+	return declares(r.recorded, n.DispatchID, n.Transcript)
 }
 
 // ErrNotFound is returned by Load for a run id nothing declares or names.
@@ -435,6 +445,7 @@ func joinAllRecorded(db *sql.DB, invocations []workreport.Invocation) ([]recorde
 				RunID:           row.runID,
 				StartedAt:       parseTime(row.startedAt),
 				ReportingCutoff: parseTime(row.reportingCutoff),
+				recorded:        r.nodes,
 			})
 		}
 	}
@@ -982,7 +993,7 @@ func invocationKey(inv workreport.Invocation) string {
 // tool_use id and the transcript's span.
 func attachSubagentRows(db *sql.DB, run *Run, inv workreport.Invocation, recorded []*Node) error {
 	rows, err := db.Query(`
-		SELECT seq, tool_use_id, started_at, ended_at, child_session_id FROM subagents
+		SELECT seq, parent_turn_idx, tool_use_id, started_at, ended_at, child_session_id FROM subagents
 		WHERE agent = ? AND session_id = ? AND parent_turn_idx BETWEEN ? AND ?
 		ORDER BY seq`, inv.Agent, inv.SessionID, inv.TurnIdx, inv.EndIdx)
 	if err != nil {
@@ -991,10 +1002,10 @@ func attachSubagentRows(db *sql.DB, run *Run, inv workreport.Invocation, recorde
 	defer rows.Close()
 	for rows.Next() {
 		var (
-			seq                                 int
+			seq, turnIdx                        int
 			dispatch, startedAt, endedAt, child sql.NullString
 		)
-		if err := rows.Scan(&seq, &dispatch, &startedAt, &endedAt, &child); err != nil {
+		if err := rows.Scan(&seq, &turnIdx, &dispatch, &startedAt, &endedAt, &child); err != nil {
 			return err
 		}
 		var transcript *TranscriptRef
@@ -1013,6 +1024,7 @@ func attachSubagentRows(db *sql.DB, run *Run, inv workreport.Invocation, recorde
 			DispatchID:        dispatch.String,
 			StartedAt:         startedAt.String,
 			EndedAt:           endedAt.String,
+			ParentTurnIdx:     &turnIdx,
 		})
 	}
 	return rows.Err()
@@ -1123,6 +1135,7 @@ func attachChildSessions(db *sql.DB, run *Run, inv workreport.Invocation, runsIn
 		placed := runsInSession == 1
 		if ref.Agent == "cursor-cli" {
 			placed = c.resolved
+			child.ParentTurnIdx = &c.turnIdx
 			if placed && parent == run.Root && (c.turnIdx < inv.TurnIdx || c.turnIdx > inv.EndIdx) {
 				continue
 			}

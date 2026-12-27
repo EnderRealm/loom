@@ -81,6 +81,11 @@ const (
 // dispatched to report on the run rather than to do its work.
 const ExcludedAfterReportingCutoff = "started_after_reporting_cutoff"
 
+// ExcludedAttributedToSharingRun is the Excluded reason of a dispatch attached
+// from the root's transcript that belongs to another declared run sharing the
+// invocation.
+const ExcludedAttributedToSharingRun = "attributed_to_sharing_run"
+
 // Placement values of an execution in the report.
 const (
 	PlacementTree       = "tree"
@@ -361,7 +366,8 @@ type Pricing struct {
 // ExecutionMetrics is one execution, in the tree or unresolved, with its own
 // transcript's measure. Counted is false when its transcript was already
 // counted by another execution (CountedBy names it), when it falls outside
-// the run's work (Excluded names why, and it is no gap), or when its
+// the run's work or belongs to another run sharing the invocation (Excluded
+// names why, and it is no gap), or when its
 // attribution to the run is what is unresolved (CountedBy and Excluded
 // empty, and a telemetry gap names it); Metrics is its own span either way.
 // A node whose transcript is another counted execution's has no invocation
@@ -512,6 +518,10 @@ type unit struct {
 	// metered, added to no scope.
 	attributed bool
 	excluded   string
+	// owner is the run that a dispatch attached from the root's transcript
+	// belongs to among those sharing the invocation; empty when nothing
+	// places it, and for every other execution.
+	owner string
 	// dispatch marks a node attached from its root transcript's subagents
 	// row; agentType is that row's. Its own session meters it when it has
 	// one, the row's usage columns only when it has none: the two measure
@@ -572,26 +582,26 @@ type builder struct {
 // chain, deciding for every execution what it contributes.
 func (b *builder) collect() error {
 	if b.run.Root != nil {
-		if err := b.walk(b.run.Root, PlacementTree); err != nil {
+		if err := b.walk(b.run.Root, PlacementTree, nil); err != nil {
 			return err
 		}
 	}
 	for _, n := range b.run.Unresolved {
-		if err := b.walk(n, PlacementUnresolved); err != nil {
+		if err := b.walk(n, PlacementUnresolved, nil); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (b *builder) walk(n *runs.Node, placement string) error {
-	u, err := b.unitOf(n, placement)
+func (b *builder) walk(n *runs.Node, placement string, parent *unit) error {
+	u, err := b.unitOf(n, placement, parent)
 	if err != nil {
 		return err
 	}
 	b.units = append(b.units, u)
 	for _, c := range n.Children {
-		if err := b.walk(c, placement); err != nil {
+		if err := b.walk(c, placement, u); err != nil {
 			return err
 		}
 	}
@@ -603,14 +613,29 @@ func (b *builder) walk(n *runs.Node, placement string) error {
 // session; every other transcript is its whole session, counted once — the
 // first execution naming it in walk order counts it. A synthesized
 // unresolved node is one whose attribution to this run the evidence could
-// not settle, so it is listed and metered but not counted.
-func (b *builder) unitOf(n *runs.Node, placement string) (*unit, error) {
+// not settle, so it is listed and metered but not counted; so is one in the
+// tree that belongs to another run sharing the invocation.
+func (b *builder) unitOf(n *runs.Node, placement string, parent *unit) (*unit, error) {
 	u := &unit{node: n, placement: placement, attributed: true, counted: true, startIdx: math.MinInt, endIdx: math.MaxInt}
 	// A human execution off the root is a rejected declaration, not an
 	// interaction the run had.
 	if placement == PlacementUnresolved && (n.Source == nil || n.Kind == runs.KindHuman) {
 		u.attributed, u.counted = false, false
 		b.gap(fmt.Sprintf("execution %s is unresolved; not counted", n.ExecutionID))
+	}
+	if placement == PlacementTree && parent != nil && n.Source == nil && len(b.run.Sharing) > 1 {
+		var err error
+		if u.owner, err = b.dispatchOwner(n, parent); err != nil {
+			return nil, err
+		}
+		switch u.owner {
+		case b.run.RunID:
+		case "":
+			u.attributed, u.counted = false, false
+			b.gap(fmt.Sprintf("execution %s cannot be placed among the runs sharing its invocation; not counted", n.ExecutionID))
+		default:
+			u.attributed, u.counted, u.excluded = false, false, ExcludedAttributedToSharingRun
+		}
 	}
 	if seq, ok := b.subagentSeq(n); ok {
 		row, err := loadSubagentRow(b.db, *b.run.Root.Transcript, seq)
@@ -624,7 +649,7 @@ func (b *builder) unitOf(n *runs.Node, placement string) (*unit, error) {
 		// The cutoff separates the run's work from the reporting on it. A
 		// dispatch with no start cannot be placed on either side, so it stays
 		// counted and the unknown attribution is the gap.
-		if cutoff := parseTime(b.run.ReportingCutoff); !cutoff.IsZero() {
+		if cutoff := parseTime(b.run.ReportingCutoff); u.attributed && !cutoff.IsZero() {
 			start := parseTime(n.StartedAt)
 			if start.IsZero() {
 				b.gap(fmt.Sprintf("execution %s has no start time; reporting cutoff attribution unresolved", n.ExecutionID))
@@ -728,8 +753,7 @@ func invocationRootBound(endIdx int) string {
 // applyStartedAt narrows a declared root transcript to the parent turn in
 // progress when the run record was written, else to the first one beginning at
 // or after it. A turn in progress that an earlier run sharing the invocation
-// counts stays with that run. A turn with no end is in progress until the next
-// one begins.
+// counts stays with that run.
 func (b *builder) applyStartedAt(u *unit) {
 	if b.run.Origin != runs.OriginRecord || b.at.IsZero() || b.rootSpan != SpanInvocation {
 		return
@@ -745,7 +769,6 @@ func (b *builder) applyStartedAt(u *unit) {
 		return
 	}
 
-	var current *turnRow
 	startIdx := math.MaxInt
 	var untimed []int
 	for i := range u.data.turns {
@@ -761,9 +784,8 @@ func (b *builder) applyStartedAt(u *unit) {
 			startIdx = turn.idx
 			break
 		}
-		current = turn
 	}
-	if current != nil && (current.endedAt.IsZero() || !b.at.After(current.endedAt)) && !b.countedEarlier(current) {
+	if current := turnInProgress(u.data.turns, u.startIdx, u.endIdx, b.at); current != nil && !b.countedEarlier(current, b.run.RunID) {
 		startIdx = current.idx
 	}
 	if startIdx == u.startIdx {
@@ -785,13 +807,34 @@ func (b *builder) applyStartedAt(u *unit) {
 	}
 }
 
+// turnInProgress is the turn in [startIdx, endIdx] that began before at and was
+// still in progress then, or nil. A turn with no end is in progress until the
+// next one begins.
+func turnInProgress(turns []turnRow, startIdx, endIdx int, at time.Time) *turnRow {
+	var current *turnRow
+	for i := range turns {
+		turn := &turns[i]
+		if turn.idx < startIdx || turn.idx > endIdx || turn.startedAt.IsZero() {
+			continue
+		}
+		if !turn.startedAt.Before(at) {
+			break
+		}
+		current = turn
+	}
+	if current == nil || (!current.endedAt.IsZero() && at.After(current.endedAt)) {
+		return nil
+	}
+	return current
+}
+
 // countedEarlier reports whether a run sharing the invocation and ordered
-// before this one counts turn, which began before this run and was still in
+// before runID counts turn, which began before that run and was still in
 // progress at its start. An earlier run counts it unless its span ended before
 // the turn began, at its cutoff or at the start of the run after it.
-func (b *builder) countedEarlier(turn *turnRow) bool {
+func (b *builder) countedEarlier(turn *turnRow, runID string) bool {
 	for i, r := range b.run.Sharing {
-		if r.RunID == b.run.RunID {
+		if r.RunID == runID {
 			break
 		}
 		if !r.StartedAt.IsZero() && turn.startedAt.Before(b.run.Sharing[i+1].StartedAt) &&
@@ -800,6 +843,70 @@ func (b *builder) countedEarlier(turn *turnRow) bool {
 		}
 	}
 	return false
+}
+
+// dispatchOwner is the run sharing the invocation that n, a dispatch attached
+// from the root's transcript, belongs to, or "" when nothing places it. A run
+// whose own records declare it comes first, and a nested dispatch otherwise
+// follows the one it hangs under. The rest go by time, not by dispatching turn,
+// since a stopped run and the one that resumes it can share a turn: to the last
+// run started by then, or to the first when none was.
+func (b *builder) dispatchOwner(n *runs.Node, parent *unit) (string, error) {
+	sharing := b.run.Sharing
+	declaredBy := ""
+	for _, r := range sharing {
+		if r.Declares(n) && (declaredBy == "" || r.RunID == b.run.RunID) {
+			declaredBy = r.RunID
+		}
+	}
+	if declaredBy != "" {
+		return declaredBy, nil
+	}
+	if parent.node != b.run.Root {
+		return parent.owner, nil
+	}
+	data, err := b.session(*b.run.Root.Transcript)
+	if err != nil {
+		return "", err
+	}
+	var turns []turnRow
+	if data != nil {
+		turns = data.turns
+	}
+	at := parseTime(n.StartedAt)
+	if at.IsZero() && n.ParentTurnIdx != nil {
+		for _, turn := range turns {
+			if turn.idx == *n.ParentTurnIdx {
+				at = turn.startedAt
+			}
+		}
+	}
+	if at.IsZero() {
+		return "", nil
+	}
+	owner := -1
+	for i, r := range sharing {
+		if r.StartedAt.IsZero() {
+			continue
+		}
+		if owner >= 0 && r.StartedAt.After(at) {
+			break
+		}
+		owner = i
+	}
+	if owner < 0 {
+		return "", nil
+	}
+	// The next run counts the turn it started in when no earlier run does, so a
+	// dispatch made in that turn before the run's record was written is its too.
+	if owner+1 < len(sharing) {
+		next := sharing[owner+1]
+		turn := turnInProgress(turns, b.run.Invocation.TurnIdx, b.run.Invocation.EndIdx, next.StartedAt)
+		if turn != nil && !at.Before(turn.startedAt) && !b.countedEarlier(turn, next.RunID) {
+			return next.RunID, nil
+		}
+	}
+	return sharing[owner].RunID, nil
 }
 
 // nextRunStart is the start of the run ordered after this one among those
@@ -946,8 +1053,10 @@ func (b *builder) report() *Report {
 		}
 		// A recorded execution is pending until a record closes it with an
 		// outcome. A dispatch's row is never pending: its NULL duration means
-		// the dispatch was not measured, not that it is still running.
+		// the dispatch was not measured, not that it is still running. An
+		// excluded one is no gap of this run's.
 		switch {
+		case u.excluded != "":
 		case u.dispatch:
 			if u.attributed && durationOf(u) == nil {
 				b.gap(fmt.Sprintf("execution %s duration unmeasured", n.ExecutionID))

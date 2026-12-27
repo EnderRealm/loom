@@ -209,6 +209,26 @@ after the run's `reporting_cutoff` — the `/work` summarizer — is listed with
 its own metrics, `counted: false` and `excluded:
 started_after_reporting_cutoff`, and added to no scope; that is not a gap.
 
+A dispatch attached from the root's transcript — a subagents row, a Codex or
+Cursor child session — belongs to one of the declared runs sharing the
+invocation, and counts in no other:
+
+- A run whose own records declare the dispatch, by `dispatch_id` or
+  transcript, has it.
+- Otherwise it goes by the dispatch's start, or its dispatching turn's start
+  when it has none: to the last run whose `started_at` is at or before that
+  time, or to the first run when none is. The dispatching turn alone does not
+  decide, since a stopped run and the run resuming it can share one.
+- A dispatch made before the next run's `started_at`, but in the turn in
+  progress then, belongs to that next run when the turn counts there.
+- A nested dispatch no run declares follows the one it hangs under.
+
+The other runs list it with its own metrics, `counted: false` and `excluded:
+attributed_to_sharing_run`, and no gap. The run it belongs to still applies its
+own `reporting_cutoff` to a subagents row, so a stopped run's summarizer counts
+in neither. A dispatch whose time is unknown, or whose sharing runs all lack a
+`started_at`, counts in none of them, and each names it as a telemetry gap.
+
 **Rejected records.** A record with an unknown `v`, an unknown `kind`, a
 missing required id, a value outside an enum, a timestamp that is not RFC
 3339, or a `human` execution breaking its shape is skipped and a diagnostic
