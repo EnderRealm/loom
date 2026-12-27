@@ -1309,6 +1309,118 @@ func TestRecordWithoutSessionJoinsItsInvocation(t *testing.T) {
 	}
 }
 
+// importBareJoinRun declares a codex-cli run that names no session and states
+// its ticket qualified, starting two minutes after base.
+func importBareJoinRun(t *testing.T, st *summaries.Store) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "executions.jsonl")
+	records := strings.Join([]string{
+		`{"v":1,"kind":"run","run_id":"run-codex","ticket":"folio/add-owner-navigation-f58f","runtime":"codex-cli","started_at":"2026-09-10T09:02:00Z","ended_at":"2026-09-10T09:30:00Z","outcome":"completed"}`,
+		`{"v":1,"kind":"execution","execution_id":"root-run-codex","run_id":"run-codex","execution_kind":"root","started_at":"2026-09-10T09:02:00Z","ended_at":"2026-09-10T09:30:00Z","outcome":"completed"}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(path, []byte(records), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	importFile(t, st, path)
+}
+
+func wantRunIDs(t *testing.T, st *summaries.Store, want string) {
+	t.Helper()
+	list, err := List(st.DB(), time.Time{}, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, r := range list {
+		ids = append(ids, r.RunID)
+	}
+	if strings.Join(ids, ",") != want {
+		t.Errorf("runs = %v, want %s", ids, want)
+	}
+}
+
+// A run record states project/id; the /work it belongs to keeps the ticket as
+// it was typed, which may be the bare id. The two still name one ticket.
+func TestBareInvocationJoinsItsDeclaredRun(t *testing.T) {
+	st := openStore(t, filepath.Join(t.TempDir(), "summaries.db"))
+	defer st.Close()
+	writeSession(t, st, codexRun("codex-parent", "add-owner-navigation-f58f", base))
+	importBareJoinRun(t, st)
+
+	run, err := Load(st.DB(), "run-codex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Root == nil {
+		t.Fatal("run has no root")
+	}
+	if run.TranscriptBasis != BasisInvocation {
+		t.Errorf("basis = %q, want %s", run.TranscriptBasis, BasisInvocation)
+	}
+	if run.Transcript == nil || run.Transcript.Agent != "codex-cli" || run.Transcript.SessionID != "codex-parent" {
+		t.Errorf("transcript = %+v, want codex-cli/codex-parent", run.Transcript)
+	}
+	if len(run.Diagnostics) != 0 {
+		t.Errorf("diagnostics = %+v, want none", run.Diagnostics)
+	}
+	wantRunIDs(t, st, "run-codex")
+}
+
+// A bare id matches as fully as a qualified one, so beside another match it
+// makes the join ambiguous whichever form the other was typed in.
+func TestBareInvocationBesideAnotherMatchIsAmbiguous(t *testing.T) {
+	for name, other := range map[string]string{
+		"qualified": "folio/add-owner-navigation-f58f",
+		"bare":      "add-owner-navigation-f58f",
+	} {
+		t.Run(name, func(t *testing.T) {
+			st := openStore(t, filepath.Join(t.TempDir(), "summaries.db"))
+			defer st.Close()
+			writeSession(t, st, codexRun("codex-parent", "add-owner-navigation-f58f", base))
+			writeSession(t, st, codexRun("codex-parent-2", other, base.Add(time.Minute)))
+			importBareJoinRun(t, st)
+
+			run, err := Load(st.DB(), "run-codex")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if run.Transcript != nil || run.TranscriptBasis != "" {
+				t.Errorf("transcript = %+v basis %q, want none", run.Transcript, run.TranscriptBasis)
+			}
+			if len(run.Diagnostics) != 1 || run.Diagnostics[0].Code != DiagAmbiguousJoin ||
+				run.Diagnostics[0].Detail != "runtime=codex-cli ticket=folio/add-owner-navigation-f58f invocations=2" {
+				t.Errorf("diagnostics = %+v, want one %s over two invocations", run.Diagnostics, DiagAmbiguousJoin)
+			}
+			wantRunIDs(t, st, "transcript:codex-cli:codex-parent:0,transcript:codex-cli:codex-parent-2:0,run-codex")
+		})
+	}
+}
+
+// An invocation naming another project's ticket of the same bare id, or no
+// ticket at all, is not the run's.
+func TestInvocationOfAnotherTicketIsNotJoined(t *testing.T) {
+	for name, ticket := range map[string]string{
+		"another project": "loom/add-owner-navigation-f58f",
+		"no ticket":       "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			st := openStore(t, filepath.Join(t.TempDir(), "summaries.db"))
+			defer st.Close()
+			writeSession(t, st, codexRun("codex-parent", ticket, base))
+			importBareJoinRun(t, st)
+
+			run, err := Load(st.DB(), "run-codex")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if run.Transcript != nil || run.TranscriptBasis != "" || len(run.Diagnostics) != 0 {
+				t.Errorf("transcript = %+v basis %q diagnostics %+v, want none", run.Transcript, run.TranscriptBasis, run.Diagnostics)
+			}
+			wantRunIDs(t, st, "transcript:codex-cli:codex-parent:0,run-codex")
+		})
+	}
+}
+
 // A recorded Claude run gains one subagent child per subagents row its
 // invocation dispatched: the native Agent dispatches write no records, so
 // their rows are the only evidence. A dispatch a record already declares is

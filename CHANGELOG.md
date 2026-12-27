@@ -148,6 +148,12 @@ versioning follows [SemVer](https://semver.org/spec/v2.0.0.html).
   fails, they stayed false through a receiver outage. A tick that cannot load
   `config.json` counts as failed too, as does a shipper that cannot start
   because of it; both used to leave the previous value.
+- A declared run that names no transcript is joined to its `/work` invocation
+  when that was typed with the bare ticket id. The join compared the id with
+  the run's `project/id` as strings, so `loom ticket-report` counted the
+  invocation as a second run and `loom run-report` had no transcript to measure
+  the declared one from. An invocation of the same bare id under another
+  project is still no match, and two matches are still an `ambiguous_join`.
 
 ## [1.15.0] — 2026-11-25 — Machine-readable status
 

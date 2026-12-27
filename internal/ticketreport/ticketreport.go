@@ -299,8 +299,7 @@ func reviewRounds(db *sql.DB, run *runs.Run, rep *runreport.Report) (*int, strin
 // sameTicket compares the ticket a run states with the one its invocation was
 // typed with, which may be missing or lack its project.
 func sameTicket(run, invoked string) bool {
-	return run == "" || invoked == "" || run == invoked ||
-		strings.HasSuffix(run, "/"+invoked) || strings.HasSuffix(invoked, "/"+run)
+	return run == "" || invoked == "" || runs.SameTicket(run, invoked)
 }
 
 func build(all []Run) *Report {

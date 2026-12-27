@@ -15,8 +15,8 @@
 //
 // A recorded run that names no transcript — the Codex render cannot reach
 // its own session id from a shell — is joined to the /work invocation naming
-// its ticket in a session of its runtime whose span holds the run's start,
-// and the Run's TranscriptBasis says so.
+// its ticket, with or without its project, in a session of its runtime whose
+// span holds the run's start, and the Run's TranscriptBasis says so.
 package runs
 
 import (
@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strings"
 	"time"
 
 	"loom/internal/workreport"
@@ -548,9 +549,10 @@ func declaredRootTranscript(nodes []*Node) *TranscriptRef {
 }
 
 // inferJoin finds the /work invocation a record naming no transcript belongs
-// to: same runtime, same ticket, both named, and a span holding the run's
+// to: same runtime, same ticket (SameTicket), and a span holding the run's
 // start. It returns the last match and how many there were; only a count of
-// one is a join. A row with no start cannot be placed in any span.
+// one is a join, and an exact ticket is not preferred over a bare one. A row
+// with no start cannot be placed in any span.
 func inferJoin(invocations []workreport.Invocation, row runRow) (workreport.Invocation, int) {
 	startedAt := parseTime(row.startedAt)
 	if row.agent != "" || row.sessionID != "" || row.runtime == "" || row.ticket == "" || startedAt.IsZero() {
@@ -559,13 +561,24 @@ func inferJoin(invocations []workreport.Invocation, row runRow) (workreport.Invo
 	var match workreport.Invocation
 	n := 0
 	for _, inv := range invocations {
-		if inv.Agent != row.runtime || inv.Ticket != row.ticket || !invocationContainsTime(inv, startedAt) {
+		if inv.Agent != row.runtime || !SameTicket(inv.Ticket, row.ticket) || !invocationContainsTime(inv, startedAt) {
 			continue
 		}
 		match = inv
 		n++
 	}
 	return match, n
+}
+
+// SameTicket reports whether two stated tickets name one: the same string, or
+// a bare id and that id under its project, since a /work invocation keeps its
+// ticket as typed. An empty ticket names none. Exported for
+// internal/ticketreport, which compares the same two statements.
+func SameTicket(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	return a == b || strings.HasSuffix(a, "/"+b) || strings.HasSuffix(b, "/"+a)
 }
 
 // SpanningInvocation picks the invocation a recorded run's lens attempts are

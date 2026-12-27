@@ -148,7 +148,8 @@ A `run` record that names no `agent`/`session_id` — the Codex render cannot
 reach its own session id from a shell — is joined by loom to the session
 whose recognized `/work` invocation names the run's ticket, in the run's
 runtime, and spans the run's start; the root takes the same transcript when
-its record named none. The join is reported as `transcript_basis:
+its record named none. An invocation typed with the bare `id` names the
+ticket a run states as `project/id`. The join is reported as `transcript_basis:
 invocation`, beside `declared` for a record that named its transcript and
 `transcript` for a run recognized from one, and a session so joined is
 claimed like a declared one. More than one candidate invocation is an
