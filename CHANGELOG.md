@@ -6,8 +6,11 @@ versioning follows [SemVer](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.16.0] — 2026-12-27 — Session and knowledge JSON, Antigravity capture and no extractor
+
 ### Upgrade
 
+- No schema version change; `summaries.db` stays at schema 12.
 - A receiver installed without `receiver_addr` binds `127.0.0.1:8765` once it
   restarts on this release; nothing needs setting. Its plist carries no
   `--addr`, so the new default applies without a reinstall. A receiver with
