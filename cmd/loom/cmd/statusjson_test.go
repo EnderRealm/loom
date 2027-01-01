@@ -740,7 +740,13 @@ func TestStatusJSONStoreStaysLocked(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	wantLockedOut(t)
+}
 
+// wantLockedOut requires a status run to give up on the host's one locked
+// store in bounded time, report it, and withhold the uncaptured figures.
+func wantLockedOut(t *testing.T) {
+	t.Helper()
 	start := time.Now()
 	raw, report := runStatusJSON(t)
 	if took := time.Since(start); took > 5*time.Second {
@@ -753,4 +759,59 @@ func TestStatusJSONStoreStaysLocked(t *testing.T) {
 	if s.UncapturedSessions != nil || s.UncapturedBytes != nil {
 		t.Errorf("uncaptured = %v sessions, %v bytes, want both null", s.UncapturedSessions, s.UncapturedBytes)
 	}
+}
+
+// lockedAgyHost is a host with one uncaptured Antigravity conversation, whose
+// index the returned connection holds exclusively locked until it is closed.
+func lockedAgyHost(t *testing.T) *sql.DB {
+	t.Helper()
+	h := newStatusHost(t)
+	put(t, h.agentPlist(shipper.AgentLabel), "plist\n")
+	put(t, h.job(launchd.User, shipper.AgentLabel), printOutput("running", "last exit code = 0"))
+	put(t, filepath.Join(h.home, ".warp", "harnesses.json"),
+		`{"v":1,"harnesses":{"antigravity-cli":{"sessions":{"dir":"~/agy/brain","format":"antigravity-brain-jsonl"}}}}`)
+	put(t, filepath.Join(h.home, "agy", "brain", sessionA, ".system_generated", "logs", "transcript_full.jsonl"),
+		`{"step_index":0,"type":"USER_INPUT"}`+"\n")
+
+	holder, err := sql.Open("sqlite", filepath.Join(h.home, "agy", "conversation_summaries.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { holder.Close() })
+	holder.SetMaxOpenConns(1)
+	// In exclusive locking mode the lock a write takes outlives its transaction.
+	for _, stmt := range []string{
+		"PRAGMA locking_mode=EXCLUSIVE",
+		"CREATE TABLE conversation_summaries (conversation_id text PRIMARY KEY, workspace_uris text NOT NULL)",
+		"INSERT INTO conversation_summaries VALUES ('" + sessionA + `', '["file:///Users/x/code/project"]')`,
+	} {
+		if _, err := holder.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return holder
+}
+
+func TestStatusJSONAntigravityIndexBrieflyLocked(t *testing.T) {
+	const held = 500 * time.Millisecond
+	holder := lockedAgyHost(t)
+	start := time.Now()
+	time.AfterFunc(held, func() { holder.Close() })
+
+	raw, report := runStatusJSON(t)
+	if took := time.Since(start); took < held {
+		t.Errorf("status took %s, want it to wait out the %s lock", took, held)
+	}
+	s := report.Sync
+	if s == nil || s.Error != nil {
+		t.Fatalf("sync did not read the index once it was released:\n%s", raw)
+	}
+	if s.UncapturedSessions == nil || *s.UncapturedSessions != 1 {
+		t.Errorf("uncaptured sessions = %v, want 1:\n%s", s.UncapturedSessions, raw)
+	}
+}
+
+func TestStatusJSONAntigravityIndexStaysLocked(t *testing.T) {
+	lockedAgyHost(t)
+	wantLockedOut(t)
 }

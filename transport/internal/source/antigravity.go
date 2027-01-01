@@ -168,9 +168,10 @@ func logAntigravitySkip(reason string) {
 }
 
 // readAntigravityWorkspaces maps each conversation id in agy's index to its
-// workspace_uris value. Opened read-only: agy owns the file.
+// workspace_uris value. Opened read-only: agy owns the file, and a lock it
+// holds is waited on rather than failing the read at once.
 func readAntigravityWorkspaces(path string) (map[string]string, error) {
-	u := url.URL{Scheme: "file", Path: path, RawQuery: "mode=ro"}
+	u := url.URL{Scheme: "file", Path: path, RawQuery: "mode=ro&_pragma=busy_timeout(2000)"}
 	db, err := sql.Open("sqlite", u.String())
 	if err != nil {
 		return nil, err

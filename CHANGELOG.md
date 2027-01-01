@@ -21,6 +21,9 @@ versioning follows [SemVer](https://semver.org/spec/v2.0.0.html).
 - `loom status` runs started together no longer fail the uncaptured count with
   "database is locked (261)". Reading a Cursor store waits up to 2 s for a lock
   before it fails, as loom's other read-only connections do.
+- A lock briefly held on Antigravity's conversation index no longer fails the
+  uncaptured count in `loom status`, or the shipper's listing, with "database is
+  locked". Reading the index waits up to 2 s for the lock before it fails.
 
 ## [1.16.0] — 2026-12-27 — Session and knowledge JSON, Antigravity capture and no extractor
 
