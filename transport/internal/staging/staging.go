@@ -8,7 +8,7 @@
 // wire payload even when the agent's source file is gone. A subagent
 // transcript stages under <project>/<parent>/subagents/ — mirroring the
 // receiver layout — with its dispatch metadata in a .subagent.json sidecar
-// beside it.
+// beside it. A snapshot session's .capture.json says what its journal covers.
 package staging
 
 import (

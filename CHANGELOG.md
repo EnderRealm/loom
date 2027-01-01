@@ -6,6 +6,16 @@ versioning follows [SemVer](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- `loom status` answers in under 1 s on a machine where it took 2.6 s, inside
+  the status page's limit even when the machine is busy. Capture records beside
+  each staged Cursor journal what it covered (`.capture.json`), and the
+  uncaptured count reads a Cursor store and its journal only when either has
+  moved since; Claude Code projects are listed concurrently. The fields and
+  counts are unchanged. Existing sessions get their record on the shipper's
+  first pass after it restarts on this release. See `docs/idle-cost.md`.
+
 ## [1.16.0] — 2026-12-27 — Session and knowledge JSON, Antigravity capture and no extractor
 
 ### Upgrade

@@ -302,6 +302,8 @@ Capture runs as the operator and follows symlinks, so the listing holds that las
     cursors/ship/<agent>/<key>.cursor          # client: next byte shipped to receiver
     staging/<agent>/<project>/<uuid>.jsonl     # client: bytes captured locally
     staging/<agent>/<project>/<uuid>.meta.json # client: per-session project identity
+    staging/cursor-cli/<project>/<uuid>.capture.json
+                                               # client: what the staged Cursor journal covers
     staging/<agent>/<project>/<parent>/subagents/
       <agent-id>.jsonl                         # client: subagent bytes captured locally
       <agent-id>.subagent.json                 # client: dispatch metadata (parent, agent type, tool use id)
@@ -501,7 +503,7 @@ loom status
 tail -f ~/.loom/transport/shipper.log
 ```
 
-First tick walks every session under `~/.claude/projects/` and `~/.codex/sessions/` and ships each one in full. Subsequent ticks ship only new bytes per session, and the daemon remembers what it has already captured and shipped: a session whose files' size and mtime have not moved costs a tick a stat per file and nothing it has to open. Every 10 minutes, and on every start, the daemon drops that memory and reads every session again, so a change made behind it, such as a cursor edited by hand or a `loom shipper once` run beside it, is picked up within that interval. The summarizer under `--watch` does the same with the sessions its database reports current, asking again every 10 minutes. `loom status` always measures from disk. Measured costs are in [`docs/idle-cost.md`](./docs/idle-cost.md).
+First tick walks every session under `~/.claude/projects/` and `~/.codex/sessions/` and ships each one in full. Subsequent ticks ship only new bytes per session, and the daemon remembers what it has already captured and shipped: a session whose files' size and mtime have not moved costs a tick a stat per file and nothing it has to open. Every 10 minutes, and on every start, the daemon drops that memory and reads every session again, so a change made behind it, such as a cursor edited by hand or a `loom shipper once` run beside it, is picked up within that interval. The summarizer under `--watch` does the same with the sessions its database reports current, asking again every 10 minutes. `loom status` uses none of that memory and measures from disk. It reads a Cursor session's store and staged journal only when one of them has moved, by size and mtime, since the capture recorded beside the journal in `.capture.json`, so what it cannot see is a store rewritten in place to the same size and mtime, which the running daemon's capture does not see either. Measured costs are in [`docs/idle-cost.md`](./docs/idle-cost.md).
 
 ---
 

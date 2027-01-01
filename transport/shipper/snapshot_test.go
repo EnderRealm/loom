@@ -5,8 +5,10 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -273,6 +275,178 @@ func TestCursorChangedStoreIsCapturedNextTick(t *testing.T) {
 	last = records[len(records)-1]
 	if last.Kind != "file" || last.Key != "prompt_history.json" || string(last.Value) != `["one","two"]` {
 		t.Fatalf("prompt history change not captured: %+v", last)
+	}
+}
+
+// countingAdapter counts the sessions whose contents were read.
+type countingAdapter struct {
+	source.SnapshotAdapter
+	reads int
+}
+
+func (a *countingAdapter) ReadSnapshot(s source.Session) ([]source.SnapshotRecord, error) {
+	a.reads++
+	return a.SnapshotAdapter.ReadSnapshot(s)
+}
+
+// uncaptured takes the reading loom status takes. It consults nothing the
+// capture pass holds in memory, so it reads as a fresh process would.
+func uncaptured(t *testing.T, ad source.Adapter) (int, int64) {
+	t.Helper()
+	buckets, err := countUncapturedAdapter(ad)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sumSessions(buckets), sumBytes(buckets)
+}
+
+// spoilJournal overwrites a staged journal under the size and mtime it had, so
+// that only a reader of its contents can tell.
+func spoilJournal(t *testing.T, path string) {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, bytes.Repeat([]byte{'x'}, int(info.Size())), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, info.ModTime(), info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Reading every store and decoding every staged journal took loom status
+// --json past the status page's limit, so a session the capture pass has
+// covered must be told from stat alone.
+func TestUncapturedReadsNoUnchangedCursorSession(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("LOOM_HOME", t.TempDir())
+	cursorStore(t, home, idleParent, "")
+	cursorStore(t, home, idleChild, idleParent)
+	ad := &countingAdapter{SnapshotAdapter: cursorSourceAdapter(t).(source.SnapshotAdapter)}
+	cursorTick(t, ad, 2, 0)
+	entries, err := staging.List(source.CursorAgent)
+	if err != nil || len(entries) != 2 {
+		t.Fatalf("staged %d transcripts, want 2: %v", len(entries), err)
+	}
+
+	ad.reads = 0
+	if n, b := uncaptured(t, ad); n != 0 || b != 0 {
+		t.Errorf("uncaptured = %d sessions, %d bytes, want none", n, b)
+	}
+	if ad.reads != 0 {
+		t.Errorf("read the contents of %d unchanged stores, want 0", ad.reads)
+	}
+	for _, e := range entries {
+		spoilJournal(t, e.Path)
+	}
+	if _, err := countUncapturedAdapter(ad); err != nil {
+		t.Errorf("decoded the journal of an unchanged session: %v", err)
+	}
+}
+
+// A capture record vouches only for the store and journal it was taken over.
+// Anything else is counted by the full comparison.
+func TestUncapturedComparesWhatTheCaptureRecordDoesNotCover(t *testing.T) {
+	store := func(t *testing.T, dir, _ string) {
+		db := cursorWriter(t, filepath.Join(dir, "store.db"))
+		if _, err := db.Exec("INSERT INTO blobs VALUES ('turn', ?)", []byte("new turn")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record := func(journal string) string { return strings.TrimSuffix(journal, ".jsonl") + ".capture.json" }
+	for _, tc := range []struct {
+		name    string
+		change  func(t *testing.T, dir, journal string)
+		pending bool
+	}{
+		{"store changed", store, true},
+		{"prompt history added", func(t *testing.T, dir, _ string) {
+			writeFile(t, filepath.Join(dir, "prompt_history.json"), `["one"]`)
+		}, true},
+		{"journal gone", func(t *testing.T, _, journal string) {
+			if err := os.Remove(journal); err != nil {
+				t.Fatal(err)
+			}
+		}, true},
+		{"record missing", func(t *testing.T, _, journal string) {
+			if err := os.Remove(record(journal)); err != nil {
+				t.Fatal(err)
+			}
+		}, false},
+		{"record malformed", func(t *testing.T, _, journal string) {
+			writeFile(t, record(journal), "{")
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("LOOM_HOME", t.TempDir())
+			dir := cursorStore(t, home, idleParent, "")
+			ad := &countingAdapter{SnapshotAdapter: cursorSourceAdapter(t).(source.SnapshotAdapter)}
+			cursorTick(t, ad, 1, 0)
+			sessions, err := ad.List()
+			if err != nil || len(sessions) != 1 {
+				t.Fatalf("listed %d sessions, want 1: %v", len(sessions), err)
+			}
+			s := sessions[0]
+			journal := staging.Path(source.CursorAgent, s.Project, "", s.SessionID)
+			tc.change(t, dir, journal)
+
+			records, err := ad.SnapshotAdapter.ReadSnapshot(s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, err := staging.SnapshotPending(journal, records)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (want > 0) != tc.pending {
+				t.Fatalf("full comparison found %d bytes pending", want)
+			}
+			ad.reads = 0
+			before := statTree(t, staging.Dir())
+			if _, b := uncaptured(t, ad); b != want {
+				t.Errorf("uncaptured bytes = %d, want %d", b, want)
+			}
+			if ad.reads != 1 {
+				t.Errorf("read the store %d times, want 1", ad.reads)
+			}
+			if after := statTree(t, staging.Dir()); !maps.Equal(before, after) {
+				t.Errorf("the reading wrote to staging: %v -> %v", before, after)
+			}
+		})
+	}
+}
+
+// The record only spares loom status a read, so failing to write it must not
+// fail the capture, and must not be remembered as done either.
+func TestCaptureRecordFailureIsRetriedNextTick(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("LOOM_HOME", t.TempDir())
+	cursorStore(t, home, idleParent, "")
+	ad := &countingAdapter{SnapshotAdapter: cursorSourceAdapter(t).(source.SnapshotAdapter)}
+	sessions, err := ad.List()
+	if err != nil || len(sessions) != 1 {
+		t.Fatalf("listed %d sessions, want 1: %v", len(sessions), err)
+	}
+	journal := staging.Path(source.CursorAgent, sessions[0].Project, "", idleParent)
+	// A directory where the record belongs fails its rename alone.
+	blocker := strings.TrimSuffix(journal, ".jsonl") + ".capture.json"
+	if err := os.MkdirAll(blocker, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cursorTick(t, ad, 1, 0)
+	if err := os.Remove(blocker); err != nil {
+		t.Fatal(err)
+	}
+	cursorTick(t, ad, 0, 0)
+	ad.reads = 0
+	if n, _ := uncaptured(t, ad); n != 0 || ad.reads != 0 {
+		t.Fatalf("after the retry: uncaptured = %d sessions, %d stores read, want none", n, ad.reads)
 	}
 }
 

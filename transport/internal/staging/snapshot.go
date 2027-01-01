@@ -128,3 +128,66 @@ func SnapshotPending(path string, records []source.SnapshotRecord) (int64, error
 	_, delta, err := snapshotDelta(path, records)
 	return int64(len(delta)), err
 }
+
+// snapshotCapture is the sidecar a snapshot capture leaves beside its journal:
+// the source version it covered and the StatVersion of the journal it left.
+// While both hold, the journal is known to cover the source with neither read.
+type snapshotCapture struct {
+	Source  string `json:"source"`
+	Journal string `json:"journal"`
+}
+
+// snapshotCapturePath returns the capture sidecar path for one transcript.
+func snapshotCapturePath(agent, project, parentSessionID, sessionID string) string {
+	return filepath.Join(dir(agent, project, parentSessionID), sessionID+".capture.json")
+}
+
+// WriteSnapshotCapture records that the journal as it stands covers the source
+// at sourceVersion, a version taken before the source was read. An empty
+// version is unknown and is not recorded. A write that would change nothing is
+// skipped. The caller holds the shipper lock, so nothing else moves the journal
+// between the capture and this.
+func WriteSnapshotCapture(agent, project, parentSessionID, sessionID, sourceVersion string) error {
+	if sourceVersion == "" {
+		return nil
+	}
+	journal := source.StatVersion(Path(agent, project, parentSessionID, sessionID))
+	if journal == "" {
+		return fmt.Errorf("stat snapshot journal %s", Path(agent, project, parentSessionID, sessionID))
+	}
+	c := snapshotCapture{Source: sourceVersion, Journal: journal}
+	p := snapshotCapturePath(agent, project, parentSessionID, sessionID)
+	if cur, err := readSnapshotCapture(p); err == nil && cur == c {
+		return nil
+	}
+	data, err := json.Marshal(c)
+	if err != nil {
+		return err
+	}
+	tmp := p + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, p)
+}
+
+func readSnapshotCapture(path string) (snapshotCapture, error) {
+	var c snapshotCapture
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return c, err
+	}
+	return c, json.Unmarshal(data, &c)
+}
+
+// SnapshotCaptured reports whether the last recorded capture still covers the
+// source at sourceVersion. False says only that it is not known to: the record
+// is missing or unreadable, or either side has moved since.
+func SnapshotCaptured(agent, project, parentSessionID, sessionID, sourceVersion string) bool {
+	if sourceVersion == "" {
+		return false
+	}
+	c, err := readSnapshotCapture(snapshotCapturePath(agent, project, parentSessionID, sessionID))
+	return err == nil && c.Source == sourceVersion &&
+		c.Journal != "" && c.Journal == source.StatVersion(Path(agent, project, parentSessionID, sessionID))
+}

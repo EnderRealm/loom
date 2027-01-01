@@ -45,6 +45,32 @@ re-reading every store opens it and writes its `-shm`. Folds the summarizer
 made itself are kept too, because two files resolving to one row are told
 apart by them alone.
 
+## What `loom status` reads
+
+`loom status` is a new process each time and holds none of that memory. It
+takes its counts from disk: the head of every Claude Code and Codex
+transcript, every source and ship cursor, and the metadata of every Cursor
+store. Claude Code projects are listed concurrently, since with no remembered
+heads that listing is the longest part of the reading.
+
+A Cursor session's contents it mostly does not read. Every successful capture
+records, in a `.capture.json` beside the staged journal, the version of the
+source it covered and the `source.StatVersion` of the journal it left. While
+both hold, nothing is pending and neither is opened. With no record, a
+malformed one or either version moved, the store is read and compared with the
+journal in full, as capture would. Only capture writes the record, so a session
+staged by an earlier release gets one on the first pass after the daemon
+starts. A record that could not be written is logged and tried again on the
+next tick, and the capture stands.
+
+The record cannot see a store rewritten in place to the same size with the
+same mtime. The running daemon's capture cannot either.
+
+On the Studio on 2027-01-01, over one frozen copy of its state (292 Cursor
+stores, 2,080 Claude Code transcripts, about 16,600 staged files), a build with
+Go 1.26, as releases are, took 2.60 to 2.70 s before and 0.64 to 0.89 s after,
+five runs each at a load average of 7 on 16 cores, with every count equal.
+
 ## Method
 
 Each stage runs as a Go benchmark over a generated history in temporary

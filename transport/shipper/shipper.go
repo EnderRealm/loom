@@ -962,7 +962,8 @@ type uncapturedBucket struct {
 // and project. A non-nil error means the buckets are not a measurement: an
 // adapter that could not be listed may be missing sessions, a session whose
 // size, snapshot or staging could not be read is left out, and one whose
-// source cursor could not be read is counted from offset 0. Adapters are
+// source cursor could not be read is counted from offset 0. A snapshot session
+// is read only when its capture record does not already cover it. Adapters are
 // independent and list separately, so they are read concurrently.
 func countUncapturedSessions() ([]uncapturedBucket, error) {
 	adapters := source.Adapters()
@@ -994,6 +995,9 @@ func countUncapturedAdapter(ad source.Adapter) ([]uncapturedBucket, error) {
 		var size, off int64
 		var err error
 		if snapshot, ok := ad.(source.SnapshotAdapter); ok {
+			if staging.SnapshotCaptured(agent, s.Project, s.ParentID(), s.SessionID, s.Version) {
+				continue
+			}
 			var records []source.SnapshotRecord
 			records, err = snapshot.ReadSnapshot(s)
 			if err == nil {

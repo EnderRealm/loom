@@ -9,7 +9,10 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
+	"sync"
 
 	"loom/internal/config"
 	"loom/transport/internal/wire"
@@ -139,50 +142,67 @@ func listClaudeRoot(base string, spool bool) ([]Session, error) {
 		}
 		return nil, err
 	}
-	var out []Session
-	for _, e := range entries {
+	// Opening and parsing each head is nearly all of a listing that remembers
+	// none, which every loom status is, so projects are listed concurrently
+	// and joined in directory order.
+	listed := make([][]Session, len(entries))
+	slots := make(chan struct{}, runtime.GOMAXPROCS(0))
+	var wg sync.WaitGroup
+	for i, e := range entries {
 		if spool && !spoolAdmits(e, "", "") {
 			continue
 		}
 		if !e.IsDir() {
 			continue
 		}
-		project := e.Name()
-		files, err := os.ReadDir(filepath.Join(base, project))
-		if err != nil {
+		slots <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-slots }()
+			listed[i] = listClaudeProject(base, e.Name(), spool)
+		})
+	}
+	wg.Wait()
+	return slices.Concat(listed...), nil
+}
+
+// listClaudeProject enumerates one project directory of a listClaudeRoot tree.
+// One that cannot be read yields no sessions.
+func listClaudeProject(base, project string, spool bool) []Session {
+	files, err := os.ReadDir(filepath.Join(base, project))
+	if err != nil {
+		return nil
+	}
+	var out []Session
+	for _, f := range files {
+		if spool && !spoolAdmits(f, project, "") {
 			continue
 		}
-		for _, f := range files {
-			if spool && !spoolAdmits(f, project, "") {
-				continue
-			}
-			if f.IsDir() {
-				// Claude Code parks each session's subagent transcripts in
-				// <session>/subagents/; the directory name is the parent
-				// session's uuid.
-				out = append(out, listClaudeSubagents(base, project, f.Name(), spool)...)
-				continue
-			}
-			if !strings.HasSuffix(f.Name(), ".jsonl") {
-				continue
-			}
-			path := filepath.Join(base, project, f.Name())
-			h, err := claudeHead(path, "")
-			if err != nil {
-				// Parse failure on the first line of an active session is
-				// a transient state (interleaved write); skip and retry next tick.
-				continue
-			}
-			out = append(out, Session{
-				Project:   project,
-				SessionID: strings.TrimSuffix(f.Name(), ".jsonl"),
-				Path:      path,
-				Cwd:       h.cwd,
-				Version:   h.version,
-			})
+		if f.IsDir() {
+			// Claude Code parks each session's subagent transcripts in
+			// <session>/subagents/; the directory name is the parent
+			// session's uuid.
+			out = append(out, listClaudeSubagents(base, project, f.Name(), spool)...)
+			continue
 		}
+		if !strings.HasSuffix(f.Name(), ".jsonl") {
+			continue
+		}
+		path := filepath.Join(base, project, f.Name())
+		h, err := claudeHead(path, "")
+		if err != nil {
+			// Parse failure on the first line of an active session is
+			// a transient state (interleaved write); skip and retry next tick.
+			continue
+		}
+		out = append(out, Session{
+			Project:   project,
+			SessionID: strings.TrimSuffix(f.Name(), ".jsonl"),
+			Path:      path,
+			Cwd:       h.cwd,
+			Version:   h.version,
+		})
 	}
-	return out, nil
+	return out
 }
 
 // spoolAdmits reports whether a listing may touch a spool entry, logging the
