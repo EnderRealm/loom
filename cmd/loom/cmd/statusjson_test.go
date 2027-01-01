@@ -1,12 +1,16 @@
 package cmd
 
 import (
+	"database/sql"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -646,5 +650,107 @@ func TestStatusJSONUnreadable(t *testing.T) {
 				c.check(t, report)
 			}
 		})
+	}
+}
+
+// cursorStore lays out a Cursor CLI store holding its rows in the write-ahead
+// log alone, as a copy taken under an open writer has them: the first process
+// to open it must recover the log, and every later one waits on that. The log
+// is a few MB so the recovery is long enough for another process to meet.
+func cursorStore(t *testing.T, h statusHost, sid string) string {
+	t.Helper()
+	live := filepath.Join(t.TempDir(), "store.db")
+	db, err := sql.Open("sqlite", live)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	meta := hex.EncodeToString([]byte(`{"agentId":"` + sid + `"}`))
+	for _, stmt := range []string{
+		"PRAGMA journal_mode=WAL", "PRAGMA wal_autocheckpoint=0", "PRAGMA user_version=1",
+		"CREATE TABLE blobs (id TEXT PRIMARY KEY, data BLOB)",
+		"CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)",
+		"INSERT INTO meta VALUES ('0', '" + meta + "')",
+		"INSERT INTO blobs VALUES ('b', zeroblob(4000000))",
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir := filepath.Join(h.home, ".cursor", "chats", "workspace-hash", sid)
+	put(t, filepath.Join(dir, "meta.json"), `{"schemaVersion":1,"cwd":"/Users/x/code/project"}`)
+	store := filepath.Join(dir, "store.db")
+	for _, suffix := range []string{"", "-wal"} {
+		body, err := os.ReadFile(live + suffix)
+		if err != nil {
+			t.Fatal(err)
+		}
+		put(t, store+suffix, string(body))
+	}
+	return store
+}
+
+// The status page and a person at a shell run `loom status --json` at the same
+// moment. The runs are processes because connections within one share their
+// view of a store's locks.
+func TestStatusJSONConcurrentRuns(t *testing.T) {
+	const runs, stores = 4, 12
+	h := newStatusHost(t)
+	put(t, h.agentPlist(shipper.AgentLabel), "plist\n")
+	put(t, h.job(launchd.User, shipper.AgentLabel), printOutput("running", "last exit code = 0"))
+	for i := range stores {
+		cursorStore(t, h, fmt.Sprintf("%08d-1111-4111-8111-111111111111", i))
+	}
+
+	var wg sync.WaitGroup
+	for range runs {
+		wg.Go(func() {
+			stdout, stderr, code := runLoomEnv(t, config.Home(), []string{"HOME=" + h.home}, "status", "--json")
+			// The child is a test binary, which prints PASS after the object.
+			var report statusJSON
+			if err := json.NewDecoder(strings.NewReader(stdout)).Decode(&report); err != nil || code != 0 || report.Sync == nil {
+				t.Errorf("exit %d, decode: %v\nstdout: %s\nstderr: %s", code, err, stdout, stderr)
+				return
+			}
+			s := report.Sync
+			if s.Error != nil {
+				t.Errorf("sync error = %s", *s.Error)
+			}
+			if s.UncapturedSessions == nil || *s.UncapturedSessions != stores {
+				t.Errorf("uncaptured sessions = %v, want %d", s.UncapturedSessions, stores)
+			}
+		})
+	}
+	wg.Wait()
+}
+
+func TestStatusJSONStoreStaysLocked(t *testing.T) {
+	h := newStatusHost(t)
+	put(t, h.agentPlist(shipper.AgentLabel), "plist\n")
+	put(t, h.job(launchd.User, shipper.AgentLabel), printOutput("running", "last exit code = 0"))
+	holder, err := sql.Open("sqlite", cursorStore(t, h, sessionA))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Close()
+	holder.SetMaxOpenConns(1)
+	for _, stmt := range []string{"PRAGMA locking_mode=EXCLUSIVE", "INSERT INTO blobs VALUES ('held', 'x')"} {
+		if _, err := holder.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	start := time.Now()
+	raw, report := runStatusJSON(t)
+	if took := time.Since(start); took > 5*time.Second {
+		t.Errorf("status took %s with one store locked, want it given up on sooner", took)
+	}
+	s := report.Sync
+	if s == nil || s.Error == nil || !strings.Contains(*s.Error, "database is locked") {
+		t.Fatalf("sync does not report the locked store:\n%s", raw)
+	}
+	if s.UncapturedSessions != nil || s.UncapturedBytes != nil {
+		t.Errorf("uncaptured = %v sessions, %v bytes, want both null", s.UncapturedSessions, s.UncapturedBytes)
 	}
 }

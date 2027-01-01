@@ -108,8 +108,10 @@ func (cursorAdapter) List() ([]Session, error) {
 	return sessions, errors.Join(append(failures, err)...)
 }
 
+// openCursorStore waits for a locked store: while one reader recovers the
+// store's write-ahead log, every other open of it finds it locked.
 func openCursorStore(path string) (*sql.DB, error) {
-	u := url.URL{Scheme: "file", Path: path, RawQuery: "mode=ro"}
+	u := url.URL{Scheme: "file", Path: path, RawQuery: "mode=ro&_pragma=busy_timeout(2000)"}
 	db, err := sql.Open("sqlite", u.String())
 	if err != nil {
 		return nil, err

@@ -16,6 +16,12 @@ versioning follows [SemVer](https://semver.org/spec/v2.0.0.html).
   counts are unchanged. Existing sessions get their record on the shipper's
   first pass after it restarts on this release. See `docs/idle-cost.md`.
 
+### Fixed
+
+- `loom status` runs started together no longer fail the uncaptured count with
+  "database is locked (261)". Reading a Cursor store waits up to 2 s for a lock
+  before it fails, as loom's other read-only connections do.
+
 ## [1.16.0] — 2026-12-27 — Session and knowledge JSON, Antigravity capture and no extractor
 
 ### Upgrade
